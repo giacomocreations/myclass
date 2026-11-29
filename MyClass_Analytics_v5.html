@@ -28990,40 +28990,58 @@ ${sectionInstr}`;
       }
       return prev[b.length];
     }
-    // true se una delle alternative della chiave compare come sequenza contigua di parole nel testo
-    function _ckKeyIn(keyRaw, textRaw) {
-      const t = _ckTokens(textRaw);
-      if (!t.length) return false;
-      return _ckAlts(keyRaw).some(k => {
-        const kt = _ckTokens(k);
+    // true se una delle alternative della chiave compare come sequenza contigua di parole nel testo:
+    // (a) con le contrazioni staccate (we're → we 're) oppure (b) con la normalizzazione standard
+    // (apostrofi tolti) per testo e chiave, così "isnt"/"arent" valgono come "isn't"/"aren't".
+    function _ckKeyIn(keyRaw, textRaw, norm) {
+      const seqIn = (kt, t) => {
         if (!kt.length) return false;
         for (let i = 0; i + kt.length <= t.length; i++) {
           if (kt.every((w, j) => t[i + j] === w)) return true;
         }
         return false;
-      });
+      };
+      const words = s => String(s == null ? '' : s).split(' ').filter(Boolean);
+      const t = _ckTokens(textRaw), tn = norm ? words(norm(textRaw)) : [];
+      if (!t.length && !tn.length) return false;
+      return _ckAlts(keyRaw).some(k => seqIn(_ckTokens(k), t) || (!!norm && seqIn(words(norm(k)), tn)));
     }
     // Identica a LiveLearn (_clozeKeyMatch): stessi punti per gli spazi con parola chiave.
-    // Esito di uno spazio: { ok, tol }. tol = accettato con tolleranza (solo la parola chiave è giusta).
-    // Senza chiave è il confronto di sempre (normalizzazione standard contro le alternative).
-    function _clozeKeyMatch(givenRaw, correctRaw, keyRaw, minSim, norm) {
+    // Esito di uno spazio: { ok, tol, half, credit }. Ordine dei controlli:
+    // 1. answers (normalizzazione standard) → credito 1;
+    // 2. keyAnswers: parola chiave giusta + frase abbastanza simile → credito 1, tol = accettato con tolleranza (≈);
+    // 3. partialAnswers (risposta accettabile ma incompleta, confronto esatto come per answers)
+    //    → half = true, credito partialCredit (default 0.5); ok resta false;
+    // 4. altrimenti → credito 0. Senza keyAnswers/partialAnswers è il confronto di sempre.
+    function _clozeKeyMatch(givenRaw, correctRaw, keyRaw, minSim, norm, partRaw, partCredit) {
+      const NO = { ok: false, tol: false, half: false, credit: 0 };
       const alts = _ckAlts(correctRaw);
-      if (!alts.length) return { ok: false, tol: false };
+      if (!alts.length) return NO;
       const g = norm(givenRaw);
-      if (alts.some(a => norm(a) === g)) return { ok: true, tol: false };
-      if (!g || !_ckAlts(keyRaw).length || !_ckKeyIn(keyRaw, givenRaw)) return { ok: false, tol: false };
-      let th = Number(minSim);
-      if (minSim == null || minSim === '' || !isFinite(th)) th = 0.7;
-      const sim = Math.max(...alts.map(a => {
-        const c = norm(a), m = Math.max(g.length, c.length);
-        return m ? 1 - _ckLev(g, c) / m : 0;
-      }));
-      return sim >= th ? { ok: true, tol: true } : { ok: false, tol: false };
+      if (alts.some(a => norm(a) === g)) return { ok: true, tol: false, half: false, credit: 1 };
+      if (!g) return NO;
+      if (_ckAlts(keyRaw).length && _ckKeyIn(keyRaw, givenRaw, norm)) {
+        let th = Number(minSim);
+        if (minSim == null || minSim === '' || !isFinite(th)) th = 0.7;
+        const sim = Math.max(...alts.map(a => {
+          const c = norm(a), m = Math.max(g.length, c.length);
+          return m ? 1 - _ckLev(g, c) / m : 0;
+        }));
+        if (sim >= th) return { ok: true, tol: true, half: false, credit: 1 };
+      }
+      if (_ckAlts(partRaw).some(p => norm(p) === g)) return { ok: false, tol: false, half: true, credit: _ckPartCredit(partCredit) };
+      return NO;
     }
-    // Spazio giusto? (con keyAnswers facoltativi) — usato da tutti i ricalcoli dei punti
-    function _clozeOkAg(given, corr, key, minSim) {
-        if (!_normClozeAg(given)) return false;   // spazio vuoto: sbagliato, come prima
-        return _clozeKeyMatch(given, corr, key, minSim, _normClozeAg).ok;
+    // Frazione del punto di uno spazio per le partialAnswers (default 0.5, tra 0 e 1)
+    function _ckPartCredit(v) {
+      const c = Number(v);
+      return (v == null || v === '' || !isFinite(c)) ? 0.5 : Math.min(1, Math.max(0, c));
+    }
+    // Credito di uno spazio (con keyAnswers e partialAnswers facoltativi): 1 giusto,
+    // partialCredit (½) per una risposta da mezzo punto, 0 sbagliato — usato da tutti i ricalcoli dei punti
+    function _clozeCreditAg(given, corr, key, minSim, part, partCredit) {
+        if (!_normClozeAg(given)) return 0;   // spazio vuoto: sbagliato, come prima
+        return _clozeKeyMatch(given, corr, key, minSim, _normClozeAg, part, partCredit).credit;
     }
 
     // ── Punti guadagnati da una risposta, specchio di LiveLearn.evaluateAnswer ──
@@ -29058,13 +29076,13 @@ ${sectionInstr}`;
         const pts = q.points || 1;
         const arrOf = v => Array.isArray(v) ? v : (v && typeof v === 'object' ? agentFbArr(v) : null);
         const frac = (n, tot) => { if (out) { out.n = n; out.tot = tot; } return Math.round((n / (tot || 1)) * pts * 100) / 100; };
-        const evalCloze = (corrects, ans, keys, minSim) => {
+        const evalCloze = (corrects, ans, keys, minSim, parts, partCredit) => {
             const arr = arrOf(ans);
             if (!arr) return 0;
             let n = 0;
-            const kl = _ckKeyList(keys);
-            corrects.forEach((c, i) => { if (_clozeOkAg(arr[i], c, kl[i], minSim)) n++; });
-            return frac(n, corrects.length);
+            const kl = _ckKeyList(keys), pl = _ckKeyList(parts);
+            corrects.forEach((c, i) => { n += _clozeCreditAg(arr[i], c, kl[i], minSim, pl[i], partCredit); });
+            return frac(Math.round(n * 1000) / 1000, corrects.length);
         };
         const evalDrag = (inner, ans) => {
             const arr = arrOf(ans), corrects = agentFbArr(inner.answers || []);
@@ -29114,7 +29132,7 @@ ${sectionInstr}`;
         };
         const evalBy = (sub, inner) => {
             if (sub === 'multiple-choice') { const ok = _agentMcOk(inner, a); if (out) { out.n = ok ? 1 : 0; out.tot = 1; } return ok ? pts : 0; }
-            if (sub === 'cloze' || sub === 'fill-blanks') return evalCloze(agentFbArr(inner.answers || []), a, inner.keyAnswers, inner.keyMinSimilarity);
+            if (sub === 'cloze' || sub === 'fill-blanks') return evalCloze(agentFbArr(inner.answers || []), a, inner.keyAnswers, inner.keyMinSimilarity, inner.partialAnswers, inner.partialCredit);
             if (sub === 'drag-drop')      return evalDrag(inner, a);
             if (sub === 'reorder')        return evalReorder(inner, a);
             if (sub === 'matching')       return evalMatch(inner, a);
@@ -29844,9 +29862,9 @@ ${sectionInstr}`;
                                             const corr2 = agentFbArr(q.answers || q.blanks || q.correctAnswers || []);
                                             if (corr2.length) {
                                                 let ok2 = 0;
-                                                const kl2 = _ckKeyList(q.keyAnswers);
+                                                const kl2 = _ckKeyList(q.keyAnswers), pl2 = _ckKeyList(q.partialAnswers);
                                                 corr2.forEach((c2, ci2) => {
-                                                    if (_clozeOkAg(arr2[ci2], c2, kl2[ci2], q.keyMinSimilarity)) ok2++;
+                                                    ok2 += _clozeCreditAg(arr2[ci2], c2, kl2[ci2], q.keyMinSimilarity, pl2[ci2], q.partialCredit);
                                                 });
                                                 earned2 += Math.round(ok2/corr2.length*pts2*100)/100;
                                             }
@@ -30426,9 +30444,9 @@ ${sectionInstr}`;
                         const corr = agentFbArr(q.answers || q.blanks || q.correctAnswers || []);
                         if (corr.length) {
                             let ok = 0;
-                            const kl = _ckKeyList(q.keyAnswers);
+                            const kl = _ckKeyList(q.keyAnswers), pl = _ckKeyList(q.partialAnswers);
                             corr.forEach((c, ci) => {
-                                if (_clozeOkAg(arr[ci], c, kl[ci], q.keyMinSimilarity)) ok++;
+                                ok += _clozeCreditAg(arr[ci], c, kl[ci], q.keyMinSimilarity, pl[ci], q.partialCredit);
                             });
                             earned += Math.round(ok / corr.length * pts * 100) / 100;
                         }

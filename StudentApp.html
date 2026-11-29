@@ -4917,6 +4917,10 @@ function _llClozeOk(givenRaw, correctRaw, keyRaw, minSim) {
   // keyAnswers (facoltativo): stessa regola di LiveLearn (_clozeKeyMatch)
   return _clozeKeyMatch(givenRaw, correctRaw, keyRaw, minSim, _llNormCloze).ok;
 }
+// Credito di uno spazio (1, partialCredit per le partialAnswers, 0): come LiveLearn
+function _llClozeCredit(givenRaw, correctRaw, keyRaw, minSim, partRaw, partCredit) {
+  return _clozeKeyMatch(givenRaw, correctRaw, keyRaw, minSim, _llNormCloze, partRaw, partCredit).credit;
+}
 // ── Parola chiave (keyAnswers) ───────────────────────────────────────────
 // Esercizi in cui l'alunno riscrive la frase intera ma si valuta solo una
 // struttura (es. il verbo be): keyAnswers è parallelo ad answers, una voce per
@@ -4963,48 +4967,71 @@ function _ckLev(a, b) {
   }
   return prev[b.length];
 }
-// true se una delle alternative della chiave compare come sequenza contigua di parole nel testo
-function _ckKeyIn(keyRaw, textRaw) {
-  const t = _ckTokens(textRaw);
-  if (!t.length) return false;
-  return _ckAlts(keyRaw).some(k => {
-    const kt = _ckTokens(k);
+// true se una delle alternative della chiave compare come sequenza contigua di parole nel testo:
+// (a) con le contrazioni staccate (we're → we 're) oppure (b) con la normalizzazione standard
+// (apostrofi tolti) per testo e chiave, così "isnt"/"arent" valgono come "isn't"/"aren't".
+function _ckKeyIn(keyRaw, textRaw, norm) {
+  const seqIn = (kt, t) => {
     if (!kt.length) return false;
     for (let i = 0; i + kt.length <= t.length; i++) {
       if (kt.every((w, j) => t[i + j] === w)) return true;
     }
     return false;
-  });
+  };
+  const words = s => String(s == null ? '' : s).split(' ').filter(Boolean);
+  const t = _ckTokens(textRaw), tn = norm ? words(norm(textRaw)) : [];
+  if (!t.length && !tn.length) return false;
+  return _ckAlts(keyRaw).some(k => seqIn(_ckTokens(k), t) || (!!norm && seqIn(words(norm(k)), tn)));
 }
-// Esito di uno spazio: { ok, tol }. tol = accettato con tolleranza (solo la parola chiave è giusta).
-// Senza chiave è il confronto di sempre (normalizzazione standard contro le alternative).
-function _clozeKeyMatch(givenRaw, correctRaw, keyRaw, minSim, norm) {
+// Esito di uno spazio: { ok, tol, half, credit }. Ordine dei controlli:
+// 1. answers (normalizzazione standard) → credito 1;
+// 2. keyAnswers: parola chiave giusta + frase abbastanza simile → credito 1, tol = accettato con tolleranza (≈);
+// 3. partialAnswers (risposta accettabile ma incompleta, confronto esatto come per answers)
+//    → half = true, credito partialCredit (default 0.5); ok resta false;
+// 4. altrimenti → credito 0. Senza keyAnswers/partialAnswers è il confronto di sempre.
+function _clozeKeyMatch(givenRaw, correctRaw, keyRaw, minSim, norm, partRaw, partCredit) {
+  const NO = { ok: false, tol: false, half: false, credit: 0 };
   const alts = _ckAlts(correctRaw);
-  if (!alts.length) return { ok: false, tol: false };
+  if (!alts.length) return NO;
   const g = norm(givenRaw);
-  if (alts.some(a => norm(a) === g)) return { ok: true, tol: false };
-  if (!g || !_ckAlts(keyRaw).length || !_ckKeyIn(keyRaw, givenRaw)) return { ok: false, tol: false };
-  let th = Number(minSim);
-  if (minSim == null || minSim === '' || !isFinite(th)) th = 0.7;
-  const sim = Math.max(...alts.map(a => {
-    const c = norm(a), m = Math.max(g.length, c.length);
-    return m ? 1 - _ckLev(g, c) / m : 0;
-  }));
-  return sim >= th ? { ok: true, tol: true } : { ok: false, tol: false };
+  if (alts.some(a => norm(a) === g)) return { ok: true, tol: false, half: false, credit: 1 };
+  if (!g) return NO;
+  if (_ckAlts(keyRaw).length && _ckKeyIn(keyRaw, givenRaw, norm)) {
+    let th = Number(minSim);
+    if (minSim == null || minSim === '' || !isFinite(th)) th = 0.7;
+    const sim = Math.max(...alts.map(a => {
+      const c = norm(a), m = Math.max(g.length, c.length);
+      return m ? 1 - _ckLev(g, c) / m : 0;
+    }));
+    if (sim >= th) return { ok: true, tol: true, half: false, credit: 1 };
+  }
+  if (_ckAlts(partRaw).some(p => norm(p) === g)) return { ok: false, tol: false, half: true, credit: _ckPartCredit(partCredit) };
+  return NO;
 }
-function _llRes(n, total, pts) {
+// Frazione del punto di uno spazio per le partialAnswers (default 0.5, tra 0 e 1)
+function _ckPartCredit(v) {
+  const c = Number(v);
+  return (v == null || v === '' || !isFinite(c)) ? 0.5 : Math.min(1, Math.max(0, c));
+}
+function _llRes(n, total, pts, allFull) {
   const earned = Math.round((n / total) * pts * 100) / 100;
-  const allOk = n === total;
+  // allFull: tutti gli spazi con credito pieno (le risposte da mezzo punto non fanno "tutto giusto")
+  const allOk = allFull != null ? !!allFull : n === total;
   return { scorable: true, correct: allOk, points: pts, earnedPoints: earned,
            partial: n > 0 && !allOk, correctCount: n, totalCount: total };
 }
-function _llEvalCloze(corrects, a, pts, keys, minSim) {
+function _llEvalCloze(corrects, a, pts, keys, minSim, parts, partCredit) {
   const total = corrects.length || 1;
   if (!Array.isArray(a)) return _llRes(0, total, pts);
-  let n = 0;
-  const kl = _ckKeyList(keys);
-  corrects.forEach((corr, bi) => { if (_llClozeOk(a[bi], corr, kl[bi], minSim)) n++; });
-  return _llRes(n, total, pts);
+  // n = somma dei crediti: 1 per spazio giusto (anche con parola chiave), partialCredit per le partialAnswers
+  let n = 0, full = 0;
+  const kl = _ckKeyList(keys), pl = _ckKeyList(parts);
+  corrects.forEach((corr, bi) => {
+    const c = _llClozeCredit(a[bi], corr, kl[bi], minSim, pl[bi], partCredit);
+    n += c; if (c === 1) full++;
+  });
+  n = Math.round(n * 1000) / 1000;
+  return _llRes(n, total, pts, full === total);
 }
 function _llEvalDragDrop(corrects, a, pts, sentences, unordered) {
   const total = corrects.length || 1;
@@ -5136,7 +5163,7 @@ function _llEvaluate(q, a) {
   const pts = q.points || 1;
   const t = q.type;
   if (t === 'multiple-choice') return _saEvalMC(q, a, pts);
-  if (t === 'cloze' || t === 'fill-blanks') return _llEvalCloze(q.answers || [], a, pts, q.keyAnswers, q.keyMinSimilarity);
+  if (t === 'cloze' || t === 'fill-blanks') return _llEvalCloze(q.answers || [], a, pts, q.keyAnswers, q.keyMinSimilarity, q.partialAnswers, q.partialCredit);
   if (t === 'drag-drop')      return _llEvalDragDrop(q.answers || [], a, pts, q.sentences, q.unordered);
   if (t === 'reorder')        return _llEvalReorder(q.sentences || [], a, pts);
   if (t === 'matching')       return _llEvalMatching(q.left || [], q.right || [], a, pts);
@@ -5158,7 +5185,7 @@ function _llEvaluate(q, a) {
       else sub = 'free-response';
     }
     if (sub === 'multiple-choice') return _saEvalMC(inner, a, pts);
-    if (sub === 'cloze' || sub === 'fill-blanks') return _llEvalCloze(inner.answers || [], a, pts, inner.keyAnswers, inner.keyMinSimilarity);
+    if (sub === 'cloze' || sub === 'fill-blanks') return _llEvalCloze(inner.answers || [], a, pts, inner.keyAnswers, inner.keyMinSimilarity, inner.partialAnswers, inner.partialCredit);
     if (sub === 'drag-drop')      return _llEvalDragDrop(inner.answers || [], a, pts, inner.sentences, inner.unordered);
     if (sub === 'reorder')        return _llEvalReorder(inner.sentences || [], a, pts);
     if (sub === 'matching')       return _llEvalMatching(inner.left || [], inner.right || [], a, pts);
@@ -5221,12 +5248,24 @@ function _pdfqNorm(s) {
     .replace(/[’‘ʼ´`']/g, '').replace(/[-–—]/g, '').replace(/[.,!?;:"()“”«»]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 function _pdfqAlts(c) { return String(c == null ? '' : c).split('|').map(x => x.trim()).filter(Boolean); }
-function _pdfqClozeRes(given, corr, key, minSim) { return _clozeKeyMatch(given, corr, key, minSim, _pdfqNorm); }
-function _pdfqClozeOk(given, corr, key, minSim) { return _pdfqClozeRes(given, corr, key, minSim).ok; }
+function _pdfqClozeRes(given, corr, key, minSim, part, partCredit) { return _clozeKeyMatch(given, corr, key, minSim, _pdfqNorm, part, partCredit); }
+function _pdfqClozeOk(given, corr, key, minSim, part, partCredit) { return _pdfqClozeRes(given, corr, key, minSim, part, partCredit).ok; }
+// Chip di uno spazio corretto con i risultati di _pdfqClozeRes (verde ✓/≈, arancione ½, rosso ✗)
+function _pdfqClozeChip(given, corr, res) {
+  const hasCorr = corr != null && String(corr).trim() !== '';
+  if (hasCorr && res && res.half) return _pdfqChip(given, false, _pdfqAlts(corr)[0] || '', false, res.credit);
+  return _pdfqChip(given, hasCorr ? !!(res && res.ok) : null, hasCorr ? _pdfqAlts(corr).join(' / ') : '', !!(res && res.tol));
+}
 function _pdfqEmpty(v) { return v === null || v === undefined || (typeof v === 'string' && v.trim() === ''); }
 const _PDFQ_NONE = '<span class="pq-none">nessuna risposta</span>';
 // Spazio compilato: risposta dell'alunno (verde/rossa) + quella giusta se sbagliata
-function _pdfqChip(given, ok, correctTxt, tol) {
+// half (numero > 0) = credito parziale dello spazio (partialAnswers): chip arancione con ½ e la soluzione completa
+function _pdfqChip(given, ok, correctTxt, tol, half) {
+  if (half > 0 && !_pdfqEmpty(given)) {
+    const mk = half === 0.5 ? '½' : half === 0.25 ? '¼' : half === 0.75 ? '¾' : Math.round(half * 100) + '%';
+    return '<span class="pq-chip pq-half" title="Risposta incompleta: vale solo una parte del punto">' + _pdfqEsc(given) + ' ' + mk + '</span>' +
+      (correctTxt ? '<span class="pq-fix">→ ' + _pdfqEsc(correctTxt) + '</span>' : '');
+  }
   if (_pdfqEmpty(given)) {
     return '<span class="pq-chip pq-ko">___</span>' + (correctTxt ? '<span class="pq-fix">→ ' + _pdfqEsc(correctTxt) + '</span>' : '');
   }
@@ -5235,7 +5274,7 @@ function _pdfqChip(given, ok, correctTxt, tol) {
     (ok === false && correctTxt ? '<span class="pq-fix">→ ' + _pdfqEsc(correctTxt) + '</span>' : '');
 }
 // Testo con gli spazi (___ e [[a|b|c]]) sostituiti dalle risposte dell'alunno
-function _pdfqFillText(text, given, corrects, startIdx, keys, minSim) {
+function _pdfqFillText(text, given, corrects, startIdx, keys, minSim, partList, partCredit) {
   let k = startIdx || 0;
   const parts = [];
   const tok = String(text || '').replace(_PDFQ_BLANK_RE, (m, inner) => {
@@ -5243,9 +5282,8 @@ function _pdfqFillText(text, given, corrects, startIdx, keys, minSim) {
     const corr = corrects[n];
     const g = given[n];
     const hasCorr = corr != null && String(corr).trim() !== '';
-    const res = hasCorr && !_pdfqEmpty(g) ? _pdfqClozeRes(g, corr, (keys || [])[n], minSim) : null;
-    const ok = hasCorr ? !!(res && res.ok) : null;
-    let h = _pdfqChip(g, hasCorr ? ok : null, hasCorr ? _pdfqAlts(corr).join(' / ') : '', !!(res && res.tol));
+    const res = hasCorr && !_pdfqEmpty(g) ? _pdfqClozeRes(g, corr, (keys || [])[n], minSim, (partList || [])[n], partCredit) : null;
+    let h = _pdfqClozeChip(g, corr, res);
     if (inner !== undefined) h += '<span class="pq-icopts">(' + inner.split('|').map(o => _pdfqEsc(o.trim())).join(' / ') + ')</span>';
     parts.push(h);
     return '\u0000' + (parts.length - 1) + '\u0000';
@@ -5285,14 +5323,14 @@ function _pdfqBody(q, type, a) {
   if (type === 'cloze' || type === 'fill-blanks') {
     const given = _pdfqArr(a) || (_pdfqEmpty(a) ? [] : [a]);
     const corrects = _pdfqArr(q.answers) || [];
-    const keys = _ckKeyList(q.keyAnswers);
+    const keys = _ckKeyList(q.keyAnswers), parts = _ckKeyList(q.partialAnswers);
     const bank = Array.isArray(q.wordBank) && q.wordBank.length
       ? '<div class="pq-bank"><strong>Banca parole:</strong> ' + q.wordBank.map(_pdfqEsc).join(' · ') + '</div>' : '';
     const nBlanks = _pdfqCountBlanks(q.text);
     let html = '';
     let used = 0;
     if (nBlanks > 0) {
-      const r = _pdfqFillText(q.text, given, corrects, 0, keys, q.keyMinSimilarity);
+      const r = _pdfqFillText(q.text, given, corrects, 0, keys, q.keyMinSimilarity, parts, q.partialCredit);
       html = '<div class="pq-text pq-filled">' + r.html + '</div>';
       used = r.next;
     } else {
@@ -5305,9 +5343,8 @@ function _pdfqBody(q, type, a) {
       for (let b = used; b < n; b++) {
         const corr = corrects[b];
         const hasCorr = corr != null && String(corr).trim() !== '';
-        const res = hasCorr && !_pdfqEmpty(given[b]) ? _pdfqClozeRes(given[b], corr, keys[b], q.keyMinSimilarity) : null;
-        const ok = hasCorr ? !!(res && res.ok) : null;
-        li += '<li>' + _pdfqChip(given[b], ok, hasCorr ? _pdfqAlts(corr).join(' / ') : '', !!(res && res.tol)) + '</li>';
+        const res = hasCorr && !_pdfqEmpty(given[b]) ? _pdfqClozeRes(given[b], corr, keys[b], q.keyMinSimilarity, parts[b], q.partialCredit) : null;
+        li += '<li>' + _pdfqClozeChip(given[b], corr, res) + '</li>';
       }
       html += '<ol class="pq-list" start="' + (used + 1) + '">' + li + '</ol>';
     }
@@ -5501,6 +5538,7 @@ const _PDFQ_CSS = `
   .pq-chip { display:inline-block; border-radius:5px; padding:0 6px; font-weight:700; border:1.5px solid; line-height:1.6; }
   .pq-ok { color:#065f46; background:#d1fae5; border-color:#059669; }
   .pq-ko { color:#991b1b; background:#fee2e2; border-color:#dc2626; }
+  .pq-half { color:#92400e; background:#fef3c7; border-color:#d97706; }
   .pq-neutral { color:#1e1b4b; background:#f5f3ff; border-color:#c4b5fd; }
   .pq-fix { color:#065f46; font-weight:700; font-size:12px; margin-left:4px; }
   .pq-icopts { color:#888; font-size:11px; margin-left:3px; }
@@ -5524,6 +5562,7 @@ const _PDFQ_CSS = `
 // Legenda dei colori, da mettere sopra l'elenco delle domande
 const _PDFQ_LEGEND = '<div class="pq-legend"><span><span class="pq-chip pq-ok">verde ✓</span> risposta giusta</span>' +
   '<span><span class="pq-chip pq-ko">rosso ✗</span> risposta sbagliata</span>' +
+  '<span><span class="pq-chip pq-half">arancione ½</span> risposta incompleta (mezzo punto)</span>' +
   '<span><span class="pq-fix">→ testo verde</span> = risposta corretta</span></div>';
 
 // ── Immagini delle domande per il PDF ─────────────────────────────────────
