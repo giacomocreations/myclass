@@ -550,7 +550,7 @@ function drawProps(key, A, c) {
 // ══════════════════════════════════════════════════════════════════
 //  DATI: solo il lessico del libro (Unit 1 · p. 16, Ex 2) + azioni (present continuous)
 //  Età: young / middle-aged / old · Altezza: tall / average height / short
-//  Corporatura: slim / average weight / overweight · Capelli: length → type → colour, bald
+//  Corporatura: slim / average weight / big build (have got a big build) · Capelli: length → type → colour, bald
 //  Viso: beard, moustache, glasses, braces, freckles
 // ══════════════════════════════════════════════════════════════════
 const COLORS = {
@@ -596,7 +596,7 @@ const ACT_CLASH = [['phone', 'music'], ['icecream', 'apple'], ['sandwich', 'appl
 const VOCAB = [
   ['Age', ['young', 'middle-aged', 'old']],
   ['Height', ['tall', 'average height', 'short']],
-  ['Body', ['slim', 'average weight', 'overweight']],
+  ['Body', ['slim', 'average weight', 'big build']],
   ['Hair length', ['long', 'medium-length', 'short', 'bald']],
   ['Hair type', ['straight', 'wavy', 'curly']],
   ['Hair colour', ['black', 'blonde', 'brown', 'grey', 'red']],
@@ -844,7 +844,9 @@ const Pr = c => isMale(c) ? 'He' : 'She';
 const cap1 = s => s.charAt(0).toUpperCase() + s.slice(1);
 const listJoin = a => a.length <= 1 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1];
 const HEIGHT_W = { tall: 'tall', average: 'average height', short: 'short' };
-const BODY_W = { slim: 'slim', average: 'average weight', overweight: 'overweight' };
+const BODY_W = { slim: 'slim', average: 'average weight', overweight: 'big build' };
+// corporatura in una frase: slim / average weight con be, big build con have got (He's got a big build.)
+const bodySent = c => c.body === 'overweight' ? `${Pr(c)}'s got a big build.` : `${Pr(c)}'s ${BODY_W[c.body]}.`;
 const FACE_W = { beard: 'a beard', moustache: 'a moustache', glasses: 'glasses', braces: 'braces', freckles: 'freckles' };
 const CAT_LBL = { person: '👤 Person', age: '🎂 Age', height: '📏 Height', body: '⚖️ Body', hlen: '💇 Hair length', htype: '〰️ Hair type', hcol: '🎨 Hair colour', face: '👓 Face', action: '🏃 Action' };
 
@@ -855,7 +857,7 @@ function baseFeatures() {
   ['boy', 'girl', 'man', 'woman'].forEach(g => add('g_' + g, 'person', 'who', `a ${g}`, c => c.gender === g));
   ['young', 'middle-aged', 'old'].forEach(a => add('a_' + a, 'age', 'be', a, c => c.age === a));
   Object.keys(HEIGHT_W).forEach(v => add('h_' + v, 'height', 'be', HEIGHT_W[v], c => c.height === v));
-  Object.keys(BODY_W).forEach(v => add('b_' + v, 'body', 'be', BODY_W[v], c => c.body === v));
+  Object.keys(BODY_W).forEach(v => v === 'overweight' ? add('b_' + v, 'body', 'got', 'a big build', c => c.body === v) : add('b_' + v, 'body', 'be', BODY_W[v], c => c.body === v));
   add('bald', 'hlen', 'be', 'bald', c => c.bald);
   ['long', 'medium-length', 'short'].forEach(v => add('hl_' + v, 'hlen', 'got', `${v} hair`, c => !c.bald && c.hairLen === v));
   ['straight', 'wavy', 'curly'].forEach(v => add('ht_' + v, 'htype', 'got', `${v} hair`, c => !c.bald && c.hairType === v));
@@ -885,7 +887,7 @@ const hairPhrase = c => `${c.hairLen}, ${c.hairType}, ${c.hairCol} hair`;
 const nounPhrase = c => `${c.age === 'old' ? 'an old' : c.age === 'middle-aged' ? 'a middle-aged' : 'a young'} ${c.gender}`;
 function describe(c) {
   const P = Pr(c);
-  const s = [`${c.name} is ${nounPhrase(c)}.`, `${P}'s ${HEIGHT_W[c.height]} and ${BODY_W[c.body]}.`];
+  const s = [`${c.name} is ${nounPhrase(c)}.`, c.body === 'overweight' ? `${P}'s ${HEIGHT_W[c.height]} and ${pr(c)}'s got a big build.` : `${P}'s ${HEIGHT_W[c.height]} and ${BODY_W[c.body]}.`];
   s.push(c.bald ? `${P}'s bald.` : `${P}'s got ${hairPhrase(c)}.`);
   const face = Object.keys(FACE_W).filter(k => c[k]).map(k => (k === 'beard' || k === 'moustache') && c.age === 'old' && !c.bald ? FACE_W[k] : FACE_W[k]);
   if (face.length) s.push(`${P}'s got ${listJoin(face)}.`);
@@ -898,7 +900,7 @@ function cluesFor(c) {
   out.push({ t: `It's a ${c.gender}.`, f: x => x.gender === c.gender });
   if (c.age !== 'young') out.push({ t: `${P}'s ${c.age}.`, f: x => x.age === c.age });
   out.push({ t: `${P}'s ${HEIGHT_W[c.height]}.`, f: x => x.height === c.height });
-  out.push({ t: `${P}'s ${BODY_W[c.body]}.`, f: x => x.body === c.body });
+  out.push({ t: bodySent(c), f: x => x.body === c.body });
   out.push(c.bald ? { t: `${P}'s bald.`, f: x => x.bald } : { t: `${P}'s got ${hairPhrase(c)}.`, f: x => !x.bald && x.hairLen === c.hairLen && x.hairType === c.hairType && x.hairCol === c.hairCol });
   Object.keys(FACE_W).forEach(k => out.push(c[k] ? { t: `${P}'s got ${FACE_W[k]}.`, f: x => !!x[k] } : { t: `${P} hasn't got ${FACE_W[k]}.`, f: x => !x[k], neg: true }));
   out.push({ t: `${P}'s ${ACT[c.action].ing}.`, f: x => x.action === c.action });
@@ -1114,13 +1116,15 @@ THEME = {
 const state = {
   mode: 'home', tap: 'zoom', board: [], down: new Set(), feats: [], secret: -1, zoom: -1,
   home: { clues: [], shown: 0, done: false, wrong: 0, audio: false },
-  game: { teams: ['Team A', 'Team B'], score: [0, 0], turn: 0, round: 0, qc: 0, asked: [], hist: [], pron: 'he', last: null, won: false, winner: -1, bonus: null, tts: true },
+  game: { teams: ['Team A', 'Team B'], score: [0, 0], turn: 0, round: 0, qc: 0, asked: [], hist: [], pron: 'he', last: null, won: false, out: false, winner: -1, bonus: null, tts: true },
   oral: { c: null, q: null },
 };
 const G = state.game, H = state.home;
 const secretC = () => state.board[state.secret];
 const MAX_TEAMS = 6;
 G.autoFlip = (() => { try { return localStorage.getItem('gw_autoflip') !== '0'; } catch (e) { return true; } })();
+// limite di domande per squadra (0 = nessun limite): finite le domande, tocca alla squadra successiva con un nuovo personaggio
+G.maxQ = (() => { try { return Math.max(0, parseInt(localStorage.getItem('gw_maxq') || '0', 10) || 0); } catch (e) { return 0; } })();
 function setAutoFlip(on) { G.autoFlip = !!on; try { localStorage.setItem('gw_autoflip', on ? '1' : '0'); } catch (e) {} tapClass(); renderGame(); renderTW(); }
 try { const t = JSON.parse(localStorage.getItem('gw_teams') || 'null'); if (Array.isArray(t) && t.length >= 2 && t.length <= MAX_TEAMS) { G.teams = t.map(String); G.score = G.teams.map(() => 0); }
   const all = JSON.parse(localStorage.getItem('gw_teams_all') || 'null'); if (Array.isArray(all)) G.allNames = all.map(String); } catch (e) {}
@@ -1152,7 +1156,7 @@ function renderBoard() {
   updateCards(); fitBoard();
 }
 function updateCards(flipped) {
-  const won = (state.mode === 'class' && G.won) || (state.mode === 'home' && H.done);
+  const won = (state.mode === 'class' && (G.won || G.out)) || (state.mode === 'home' && H.done);
   document.querySelectorAll('#board .card').forEach(el => {
     const i = +el.dataset.i;
     el.classList.toggle('down', state.down.has(i));
@@ -1204,7 +1208,7 @@ function openZoom(i) {
     btns += `<button class="btn" onclick="toggleDown(${i})">${dn ? '⬆️ Stand up' : '⬇️ Flip down'}</button>`;
     if (!H.done) btns += `<button class="btn gold" onclick="pickHome(${i})">${esc(THEME.pickBtn(c))}</button>`;
   } else if (state.mode === 'class') {
-    if (!G.won && !dn) btns += `<button class="btn gold" onclick="guess(${i})">❓ ${esc(THEME.guessQ(c))}</button>`;
+    if (!G.won && !G.out && !dn) btns += `<button class="btn gold" onclick="guess(${i})">❓ ${esc(THEME.guessQ(c))}</button>`;
     btns += `<button class="btn" onclick="toggleDown(${i})">${dn ? '⬆️ Stand up' : '⬇️ Flip down'}</button>`;
     if (G.won && i === state.secret) btns = `<div class="zwin">🎉 ${esc(THEME.found(c))} ${esc(teamName(G.winner))} +${G.wonPts}${G.bonus === 'pending' ? `<br>⭐ Bonus +2: ${G.describer ? esc(dispOf(G.describer)) + ', d' : 'D'}escribe ${hs}!` : G.bonus === 'yes' ? '<br>⭐ +2 Great description!' : ''}</div>`;
   }
@@ -1279,6 +1283,8 @@ function pickHome(i) {
 // ══════════════════════════════════════════════════════════════════
 const defName = t => 'Team ' + 'ABCDEF'[t];
 const teamName = t => G.teams[t] || defName(t);
+// Una squadra alla volta, ognuna con il suo personaggio: la squadra fa domande (a turno tra i suoi alunni) finché non indovina,
+// poi tocca alla successiva con un nuovo tabellone. Vince chi indovina con meno domande.
 // punti per chi indovina: 10 con zero domande, uno in meno per ogni domanda (e tentativo sbagliato) del round, almeno 2
 const PTS_MAX = 10, PTS_MIN = 2;
 const worth = () => Math.max(PTS_MIN, PTS_MAX - G.qc);
@@ -1382,9 +1388,9 @@ function pickDescriber(t, avoid) {
 
 function newRound() {
   closeZoom(); newBoard();
-  G.round++; G.qc = 0; G.asked = []; G.hist = []; G.pron = 'he'; G.last = null; G.won = false; G.winner = -1; G.bonus = null; G.describer = null;
+  G.round++; G.qc = 0; G.asked = []; G.hist = []; G.pron = 'he'; G.last = null; G.won = false; G.out = false; G.winner = -1; G.bonus = null; G.describer = null;
   fixLineup();
-  G.turn = (G.round - 1) % nTeams();   // a ogni round inizia la squadra successiva
+  G.turn = (G.round - 1) % nTeams();   // a ogni round gioca la squadra successiva, con un nuovo personaggio
   renderGame(); renderTW();
 }
 // pronome: si fissa quando tutte le persone rimaste sono maschi o femmine
@@ -1393,8 +1399,17 @@ function autoPron() {
   if (up.length && up.every(isMale)) G.pron = 'he';
   else if (up.length && up.every(c => !isMale(c))) G.pron = 'she';
 }
+// limite raggiunto senza indovinare: la squadra non prende punti
+const limitHit = () => !G.won && G.maxQ > 0 && G.qc >= G.maxQ;
+function checkOut() { if (limitHit()) G.out = true; return G.out; }
+function setMaxQ(n) {
+  G.maxQ = Math.max(0, n | 0);
+  try { localStorage.setItem('gw_maxq', String(G.maxQ)); } catch (e) {}
+  G.out = limitHit();
+  renderGame(); updateCards(); renderTW();
+}
 function askFeature(id) {
-  if (G.won || state.secret < 0) return;
+  if (G.won || G.out || state.secret < 0) return;
   const f = state.feats.find(x => x.id === id); if (!f) return;
   const s = secretC(), yes = !!f.test(s);
   const q = questionText(f, G.pron), a = answerText(f, yes, G.pron, s);
@@ -1403,21 +1418,20 @@ function askFeature(id) {
   G.hist.push({ kind: 'q', turn: G.turn, downed, id, last: G.last, pron: G.pron, ptr: G.ptr.slice() });
   advance(G.turn);
   G.qc++; G.asked.push(id); G.last = { q, a, yes };
-  autoPron();
-  G.turn = nextTeam();
+  autoPron(); checkOut();
   renderGame(true); updateCards(downed); renderTW();
-  if (G.tts) say(`${q} ${a}`);
+  if (G.tts) say(`${q} ${a}` + (G.out ? ` No more questions! It was ${secretC().name}.` : ''));
 }
 function wrongQuestion() {
-  if (G.won) return;
+  if (G.won || G.out) return;
   G.hist.push({ kind: 'wrong', turn: G.turn, downed: [], last: G.last, pron: G.pron, ptr: G.ptr.slice() });
   advance(G.turn);
-  G.last = { q: '✗ Check your question!', a: `Next: ${callName(nextTeam())}`, bad: true };
-  G.turn = nextTeam();
-  renderGame(true); renderTW();
+  G.qc++; G.last = { q: '✗ Check your question!', a: 'It counts as a question.', bad: true };
+  checkOut();
+  renderGame(true); updateCards(); renderTW();
 }
 function guess(i) {
-  if (G.won || state.down.has(i)) return;
+  if (G.won || G.out || state.down.has(i)) return;
   closeZoom();
   const c = state.board[i], q = THEME.guessQ(c);
   if (i === state.secret) {
@@ -1435,9 +1449,9 @@ function guess(i) {
     G.hist.push({ kind: 'guess', turn: G.turn, downed: [i], last: G.last, pron: G.pron, ptr: G.ptr.slice() });
     advance(G.turn);
     G.qc++; G.last = { q, a: THEME.guessNo(c), yes: false };
-    autoPron(); G.turn = nextTeam();
+    autoPron(); checkOut();
     renderGame(true); updateCards([i]); renderTW();
-    if (G.tts) say(`${q} ${THEME.guessNo(c)}`);
+    if (G.tts) say(`${q} ${THEME.guessNo(c)}` + (G.out ? ` No more questions! It was ${secretC().name}.` : ''));
   }
 }
 function setBonus(ok) {
@@ -1452,7 +1466,7 @@ function undo() {
   const h = G.hist.pop(); if (!h) return;
   h.downed.forEach(i => state.down.delete(i));
   if (h.kind === 'q') G.asked.pop();
-  if (h.kind !== 'wrong') G.qc--;
+  G.qc--; G.out = false;
   if (h.kind === 'win') { G.score[h.turn] -= h.pts + (G.bonus === 'yes' ? 2 : 0); G.won = false; G.winner = -1; G.bonus = null; }
   G.turn = h.turn; G.last = h.last; G.pron = h.pron;
   if (h.ptr) G.ptr = h.ptr; if (h.kind === 'win') G.describer = null;
@@ -1460,10 +1474,10 @@ function undo() {
 }
 function renderGame(pop) {
   if (state.mode !== 'class') return;
-  const mid = `<div class="gmid"><div class="rd">Round ${G.round}</div><div class="qc" id="g-qc"></div><div class="wt">${G.won ? `+${G.wonPts} pts` : `🏆 now: ${worth()} pts`}</div></div>`;
-  document.getElementById('gtop').innerHTML = mid + G.teams.map((n, t) => `<div class="team ${!G.won && G.turn === t ? 'on' : ''}"><span class="tn">${esc(teamName(t))}<small>${!G.won && G.turn === t ? '▶ ' + esc(askerName(t) || 'your turn') : ''}</small></span><span class="ts">${G.score[t]}</span></div>`).join('');
+  const mid = `<div class="gmid"><div class="rd">Round ${Math.max(1, Math.ceil(G.round / nTeams()))}</div><div class="qc" id="g-qc"></div><div class="wt">${G.won ? `+${G.wonPts} pts` : G.out ? '0 pts' : `🏆 now: ${worth()} pts`}</div></div>`;
+  document.getElementById('gtop').innerHTML = mid + G.teams.map((n, t) => `<div class="team ${G.turn === t ? 'on' : ''}"><span class="tn">${esc(teamName(t))}<small>${G.turn === t ? (G.won ? '🎉 found it!' : G.out ? '⏰ no more questions' : '▶ ' + esc(askerName(t) || 'playing')) : ''}</small></span><span class="ts">${G.score[t]}</span></div>`).join('');
   const up = state.board.length - state.down.size;
-  document.getElementById('g-qc').textContent = `${G.qc} question${G.qc === 1 ? '' : 's'} · ${up} left`;
+  document.getElementById('g-qc').textContent = `${G.qc}${G.maxQ ? '/' + G.maxQ : ''} question${(G.maxQ || G.qc) === 1 ? '' : 's'} · ${up} left`;
   const qa = document.getElementById('qa');
   let h, h0 = '';
   if (G.won) {
@@ -1472,11 +1486,16 @@ function renderGame(pop) {
     if (G.bonus === 'pending') h += `<div class="hint" style="width:100%">⭐ <b>Bonus +2:</b> ${G.describer ? `<b style="color:var(--gold);font-size:20px">${esc(dispOf(G.describer))}</b> (${esc(teamName(G.winner))})` : esc(teamName(G.winner))}, describe ${esc(s.name)}! <i>${esc(THEME.bonusHint(s))}</i></div>`;
     else if (G.bonus === 'yes') h += `<div class="hint" style="width:100%">⭐ <b>+2</b> Great description! · ${esc(describe(s))}</div>`;
     else h += `<div class="hint" style="width:100%">${esc(describe(s))}</div>`;
+  } else if (G.out) {
+    const s = secretC();
+    h = G.last ? `<span class="q">${esc(G.last.q)}</span><span class="a ${G.last.bad || G.last.yes === false ? 'no' : ''}">${esc(G.last.a)}</span>` : '';
+    h += `<div class="hint" style="width:100%">⏰ <b>No more questions, ${esc(teamName(G.turn))}!</b> It was <b style="color:var(--gold);font-size:20px">${esc(s.name)}</b>. No points this time. Next: <b>${esc(teamName(nextTeam()))}</b>, with a new person!</div>`;
   } else if (G.last) {
     if (!G.autoFlip && !G.last.bad && G.last.yes !== undefined) h0 = `<div class="hint" style="width:100%">✋ Who can we flip down? <i>It isn't…</i></div>`;
-    h = `<span class="q">${esc(G.last.q)}</span><span class="a ${G.last.bad || G.last.yes === false ? 'no' : ''}">${esc(G.last.a)}</span><div class="hint" style="width:100%">${askerName(G.turn) ? `<b style="color:var(--gold);font-size:20px">${esc(askerName(G.turn))}</b> (${esc(teamName(G.turn))})` : esc(teamName(G.turn))}, your turn!</div>`;
+    const left = G.maxQ ? G.maxQ - G.qc : 0;
+    h = `<span class="q">${esc(G.last.q)}</span><span class="a ${G.last.bad || G.last.yes === false ? 'no' : ''}">${esc(G.last.a)}</span><div class="hint" style="width:100%">${askerName(G.turn) ? `<b style="color:var(--gold);font-size:20px">${esc(askerName(G.turn))}</b> (${esc(teamName(G.turn))})` : esc(teamName(G.turn))}, next question!${G.maxQ ? ` <b>${left} question${left === 1 ? '' : 's'} left.</b>` : ''}</div>`;
   } else {
-    h = `<span class="q">${esc(callName(G.turn))}, ask a question!</span><div class="hint" style="width:100%">${THEME.askHint}</div>`;
+    h = `<span class="q">${esc(callName(G.turn))}, ask a question!</span><div class="hint" style="width:100%">🎯 <b>${esc(teamName(G.turn))}</b>: find the person with as few questions as possible${G.maxQ ? ` (max <b>${G.maxQ}</b>)` : ''}! · ${THEME.askHint}</div>`;
   }
   qa.innerHTML = h + h0;
   qa.classList.remove('pop'); if (pop) { void qa.offsetWidth; qa.classList.add('pop'); }
@@ -1512,7 +1531,7 @@ function oralQuestions(c) {
   const Q = [
     { q: `How old is ${c.name}? Is ${p} young or old?`, a: `${P}'s ${c.age === 'young' ? 'young' : c.age}.` },
     { q: `Is ${c.name} tall or short?`, a: `${P}'s ${HEIGHT_W[c.height]}.` },
-    { q: `Is ${p} slim or overweight?`, a: `${P}'s ${BODY_W[c.body]}.` },
+    { q: `Is ${p} slim, or has ${p} got a big build?`, a: bodySent(c) },
     { q: `What's ${his} hair like?`, a: c.bald ? `${P} hasn't got any hair: ${p}'s bald.` : `It's ${c.hairLen}, ${c.hairType} and ${c.hairCol}. (${P}'s got ${hairPhrase(c)}.)` },
     { q: `What colour is ${his} hair?`, a: c.bald ? `${P}'s bald!` : `It's ${c.hairCol}.` },
     { q: `Has ${p} got glasses?`, a: c.glasses ? `Yes, ${p} has.` : `No, ${p} hasn't.` },
@@ -1565,7 +1584,7 @@ const CNT = [
   { k: 'gq', l: 'domande guida', t: 'quante volte hai dovuto chiedere tu' },
   { k: 'it', l: 'parole in italiano', t: 'ricorre all\'italiano' },
 ];
-const PRON = ['moustache', 'beard', 'eyebrows', 'height', 'weight', 'overweight', 'middle-aged', 'young', 'curly', 'wavy', 'straight', 'blonde', 'grey', 'freckles', 'glasses', 'braces', 'bald', '-ing'];
+const PRON = ['moustache', 'beard', 'eyebrows', 'height', 'weight', 'build', 'middle-aged', 'young', 'curly', 'wavy', 'straight', 'blonde', 'grey', 'freckles', 'glasses', 'braces', 'bald', '-ing'];
 const ckNew = () => ({ items: {}, order: 0, cnt: { bh: 0, pc: 0, gq: 0, it: 0 }, pr: {} });
 let ck = ckNew();
 
@@ -1706,8 +1725,9 @@ table.sv{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:8px}tab
   <div class="sub">Tienila sul tuo schermo: alla LIM si vedono solo il tabellone, le domande e le risposte.</div>
   <div class="sec" id="t-sec"></div>
   <div class="turn" id="t-turn"></div>
-  <div class="bar"><button class="or" data-act="wrongq" title="Domanda formulata male: niente risposta, il turno passa">✗ Domanda sbagliata · passa il turno</button><button data-act="undo" title="Annulla l'ultima risposta (clic sbagliato)">↩ Annulla l'ultima</button></div>
+  <div class="bar"><button class="or" data-act="wrongq" title="Domanda formulata male: niente risposta, ma conta come domanda">✗ Domanda sbagliata · conta come domanda</button><button data-act="undo" title="Annulla l'ultima risposta (clic sbagliato)">↩ Annulla l'ultima</button></div>
   <div class="bar" style="margin-top:8px">Pronome nella domanda: <button data-act="pron" data-v="he" id="t-pron-he">he</button><button data-act="pron" data-v="she" id="t-pron-she">she</button><label style="margin-left:10px;display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="t-tts" style="width:auto"> 🔊 Leggi domanda e risposta alla LIM</label></div>
+  <div class="bar" style="margin-top:8px">Limite di domande per squadra: <span id="t-maxq"></span></div>
   <div class="bar" style="margin-top:8px">Carte: <button data-act="auto" data-v="1" id="t-auto1" title="Dopo ogni risposta si abbassano da sole quelle che non c'entrano">⚙️ Si abbassano da sole</button><button data-act="auto" data-v="0" id="t-auto0" title="Dopo la risposta i ragazzi dicono chi togliere e le abbassi tu">✋ Le abbasso io</button></div>
   <div class="sub" style="margin-top:6px">Clicca la domanda che ha fatto la squadra (se è corretta): la LIM mostra la risposta breve e abbassa da sola chi non c'entra. Il pronome segue la domanda dei ragazzi e si fissa da solo quando restano solo maschi o solo femmine.</div>
   <h2>Domande sì / no</h2><div id="t-feats"></div>
@@ -1719,8 +1739,8 @@ table.sv{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:8px}tab
   <div class="bar" style="margin-bottom:6px">👥 Classe: <select id="t-gcls" style="font:inherit;font-size:13px;padding:6px 8px;border-radius:8px;background:#1a2234;color:#eef2f8;border:1px solid rgba(255,255,255,.2)"></select><button class="pri" data-act="deal" title="Distribuisce a caso nelle squadre tutti gli alunni presenti">🎲 Squadre a caso</button><button data-act="clearteams" title="Toglie tutti gli alunni dalle squadre (e gli assenti): si ricomincia da zero">✖ Azzera le squadre</button></div>
   <div id="t-roster"></div>
   <div class="teams" id="t-teams"></div>
-  <div class="bar" style="margin-top:10px"><button class="pri" data-act="newround">🎲 Nuovo round</button><button data-act="turn" title="Passa il turno alla squadra successiva">⇄ Squadra successiva</button><button data-act="resetscores">↺ Azzera i punteggi</button></div>
-  <div class="sub" style="margin-top:8px">Punti: chi indovina prende <b>10 punti meno uno per ogni domanda</b> già fatta nel round (anche i tentativi sbagliati), almeno 2 · descrizione completa e corretta del personaggio (${esc(THEME.bonusRule)}) → <b>+2</b>. Domanda sbagliata o tentativo sbagliato: il turno passa alla squadra successiva. A ogni round inizia una squadra diversa.</div>
+  <div class="bar" style="margin-top:10px"><button class="pri" data-act="newround" title="Nuovo tabellone e nuovo personaggio per la squadra successiva">▶ Squadra successiva · nuovo personaggio</button><button data-act="resetscores">↺ Azzera i punteggi</button></div>
+  <div class="sub" style="margin-top:8px">Gioca <b>una squadra alla volta</b>, ognuna con il suo personaggio: fa domande (a turno tra i suoi alunni) finché non indovina, poi tocca alla squadra successiva con un nuovo tabellone. Punti: chi indovina prende <b>10 punti meno uno per ogni domanda</b> fatta (anche i tentativi sbagliati e le domande formulate male), almeno 2 · descrizione completa e corretta del personaggio (${esc(THEME.bonusRule)}) → <b>+2</b>. Con il <b>limite di domande</b>: se la squadra lo raggiunge senza indovinare, prende 0 punti e si passa alla successiva.</div>
 </div>
 <div id="t-oral" hidden>
   <div class="tmr"><span class="tv" id="t-timer">3:00</span><button class="pri" id="t-tbtn" data-act="timer">⏱ Avvia 3:00</button><button data-act="treset" title="Azzera">↺</button><span class="tl" id="t-tlbl"></span></div>
@@ -1798,19 +1818,23 @@ function renderTW() {
 }
 function renderTWGame() {
   const s = secretC();
-  if (!s) { tw('t-sec').innerHTML = '<div class="empty">Premi 🎲 Nuovo round.</div>'; return; }
+  if (!s) { tw('t-sec').innerHTML = '<div class="empty">Premi ▶ Squadra successiva.</div>'; return; }
   const up = state.board.length - state.down.size;
   tw('t-sec').innerHTML = `${svgHead(s)}<div><div class="lb">Personaggio segreto · round ${G.round}</div><div class="nm">★ ${esc(s.name)}</div><div class="lb" style="margin-top:6px">📝 Descrizione del personaggio</div><ol class="sents">${sentencesOf(s).map(x => `<li>${esc(x)}</li>`).join('')}</ol><div class="ds" style="color:#97a3bd">In piedi: ${up} su ${state.board.length} · domande: ${G.qc}</div></div>`;
-  tw('t-turn').innerHTML = G.won ? `🎉 Round vinto da <b>${esc(teamName(G.winner))}</b>` : `Tocca a: <b>${esc(teamName(G.turn))}</b>${asker(G.turn) ? ` — <b>${esc(asker(G.turn))}</b>` : ''}`;
+  tw('t-turn').innerHTML = G.won ? `🎉 <b>${esc(teamName(G.winner))}</b> ha indovinato con ${G.qc} domand${G.qc === 1 ? 'a' : 'e'} (+${G.wonPts})`
+    : G.out ? `⏰ <b>${esc(teamName(G.turn))}</b>: domande finite (${G.qc}), 0 punti <button class="pri" data-act="newround" style="margin-left:8px">▶ Tocca a ${esc(teamName(nextTeam()))}</button>`
+    : `Gioca: <b>${esc(teamName(G.turn))}</b>${asker(G.turn) ? ` — <b>${esc(asker(G.turn))}</b>` : ''} · domanda ${G.qc + 1}${G.maxQ ? ` di ${G.maxQ}` : ''}`;
+  tw('t-maxq').innerHTML = [0, 5, 6, 8, 10, 12].map(n => `<button data-act="maxq" data-v="${n}" class="${G.maxQ === n ? 'on' : ''}">${n ? n : 'Nessuno'}</button>`).join('');
   tw('t-pron-he').classList.toggle('on', G.pron === 'he'); tw('t-pron-she').classList.toggle('on', G.pron === 'she');
   tw('t-tts').checked = G.tts;
   tw('t-auto1').classList.toggle('on', G.autoFlip); tw('t-auto0').classList.toggle('on', !G.autoFlip);
-  tw('t-feats').innerHTML = THEME.cats.map(cat => `<div class="cat"><div class="cl">${THEME.catLbl[cat]}</div>${state.feats.filter(f => f.cat === cat).map(f => `<button data-act="ask" data-id="${f.id}" class="${G.asked.includes(f.id) ? 'used' : ''}" ${G.won ? 'disabled' : ''}>${esc(questionText(f, G.pron))}</button>`).join('')}</div>`).join('');
-  tw('t-guess').innerHTML = state.board.map((c, i) => state.down.has(i) ? '' : `<button data-act="guess" data-i="${i}" class="${i === state.secret ? 'sec2' : ''}" ${G.won ? 'disabled' : ''}>${i === state.secret ? '★ ' : ''}${esc(THEME.guessQ(c))}</button>`).join('');
+  tw('t-feats').innerHTML = THEME.cats.map(cat => `<div class="cat"><div class="cl">${THEME.catLbl[cat]}</div>${state.feats.filter(f => f.cat === cat).map(f => `<button data-act="ask" data-id="${f.id}" class="${G.asked.includes(f.id) ? 'used' : ''}" ${G.won || G.out ? 'disabled' : ''}>${esc(questionText(f, G.pron))}</button>`).join('')}</div>`).join('');
+  tw('t-guess').innerHTML = state.board.map((c, i) => state.down.has(i) ? '' : `<button data-act="guess" data-i="${i}" class="${i === state.secret ? 'sec2' : ''}" ${G.won || G.out ? 'disabled' : ''}>${i === state.secret ? '★ ' : ''}${esc(THEME.guessQ(c))}</button>`).join('');
   // carte a mano: i ragazzi dicono chi togliere, tu clicchi (oppure tocchi la carta alla LIM)
   tw('t-manual').innerHTML = G.autoFlip ? '' : `<h2>✋ Abbassa / rialza <span style="text-transform:none;letter-spacing:0;font-weight:500">(un clic qui o sulla carta alla LIM)</span></h2><div class="gs">${state.board.map((c, i) => `<button data-act="flip" data-i="${i}" class="${state.down.has(i) ? 'used' : ''}" title="${state.down.has(i) ? 'Rialza' : 'Abbassa'}">${state.down.has(i) ? '⬆️' : '⬇️'} ${i === state.secret ? '★ ' : ''}${esc(c.name)}</button>`).join('')}</div>`;
-  tw('t-bonus').innerHTML = G.won && G.bonus === 'pending' ? `<div class="bonus"><b>⭐ Bonus:</b> ${G.describer ? `<b style="color:#ffd166">${esc(G.describer)}</b> (${esc(teamName(G.winner))})` : esc(teamName(G.winner))} descrive ${esc(s.name)}.${(G.lineup[G.winner] || []).length > 1 ? ' <button data-act="redraw" title="Estrai un altro alunno della squadra">🎲 Un altro</button>' : ''} Completa e corretta (${esc(THEME.bonusRule)})? <div class="bar" style="margin-top:8px"><button class="ok" data-act="bonus" data-v="1">⭐ Sì, +2</button><button data-act="bonus" data-v="0">✗ No</button><button class="pri" data-act="newround">🎲 Nuovo round</button></div></div>`
-    : G.won ? `<div class="bonus">${G.bonus === 'yes' ? '⭐ Bonus dato (+2).' : 'Nessun bonus.'} <button class="pri" data-act="newround" style="margin-left:8px">🎲 Nuovo round</button></div>` : '';
+  tw('t-bonus').innerHTML = G.won && G.bonus === 'pending' ? `<div class="bonus"><b>⭐ Bonus:</b> ${G.describer ? `<b style="color:#ffd166">${esc(G.describer)}</b> (${esc(teamName(G.winner))})` : esc(teamName(G.winner))} descrive ${esc(s.name)}.${(G.lineup[G.winner] || []).length > 1 ? ' <button data-act="redraw" title="Estrai un altro alunno della squadra">🎲 Un altro</button>' : ''} Completa e corretta (${esc(THEME.bonusRule)})? <div class="bar" style="margin-top:8px"><button class="ok" data-act="bonus" data-v="1">⭐ Sì, +2</button><button data-act="bonus" data-v="0">✗ No</button><button class="pri" data-act="newround">▶ Tocca a ${esc(teamName(nextTeam()))}</button></div></div>`
+    : G.won ? `<div class="bonus">${G.bonus === 'yes' ? '⭐ Bonus dato (+2).' : 'Nessun bonus.'} <button class="pri" data-act="newround" style="margin-left:8px">▶ Tocca a ${esc(teamName(nextTeam()))} · nuovo personaggio</button></div>`
+    : G.out ? `<div class="bonus">⏰ Domande finite: <b>${esc(teamName(G.turn))}</b> non prende punti (era <b>${esc(s.name)}</b>). <button data-act="undo" title="Annulla l'ultima risposta">↩ Annulla</button> <button class="pri" data-act="newround" style="margin-left:4px">▶ Tocca a ${esc(teamName(nextTeam()))} · nuovo personaggio</button></div>` : '';
   tw('t-nteams').innerHTML = [2, 3, 4, 5, 6].map(n => `<button data-act="nteams" data-n="${n}" class="${nTeams() === n ? 'on' : ''}">${n}</button>`).join('');
   // classe e alunni
   const classes = gwClasses(), sel = tw('t-gcls');
@@ -1872,7 +1896,7 @@ function onTeacherClick(e) {
   else if (act === 'bonus') setBonus(b.dataset.v === '1');
   else if (act === 'sc') { G.score[+b.dataset.t] = Math.max(0, G.score[+b.dataset.t] + +b.dataset.d); renderGame(); renderTW(); }
   else if (act === 'newround') newRound();
-  else if (act === 'turn') { if (!G.won) { G.turn = nextTeam(); renderGame(); renderTW(); } }
+  else if (act === 'maxq') setMaxQ(+b.dataset.v);
   else if (act === 'nteams') setTeamCount(+b.dataset.n);
   else if (act === 'deal') { if (!classObj()) { teacherWin.alert('Scegli prima la classe.'); return; } if (G.lineup.some(t => t.length) && !teacherWin.confirm('Rifare le squadre a caso? Quelle di adesso si perdono.')) return; dealTeams(); }
   else if (act === 'clearteams') { if (!classObj()) { teacherWin.alert('Scegli prima la classe.'); return; } if (!G.lineup.some(t => t.length) && !(G.absent || []).length) return; if (teacherWin.confirm('Azzerare la composizione delle squadre? Tutti gli alunni restano senza squadra (i punteggi non cambiano).')) clearTeams(); }
