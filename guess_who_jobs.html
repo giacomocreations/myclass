@@ -701,7 +701,7 @@ function drawHead(c, act) {
     if (m === 'open') o += `<ellipse cx="100" cy="75" rx="5" ry="4.5" fill="#7a2e3a"/><ellipse cx="100" cy="77" rx="3" ry="1.6" fill="#ff8a9a"/>`;
     else if (m === 'o') o += `<ellipse cx="101" cy="75" rx="3.4" ry="3" fill="#7a2e3a"/>`;
     else if (m === 'big') o += `<path d="M91,72 Q100,84 109,72 Z" fill="#7a2e3a" stroke="#7a2e3a" stroke-width="1.5" stroke-linejoin="round"/><path d="M94,73 L106,73" stroke="#fff" stroke-width="2.4"/>`;
-    else o += `<path d="M92,73 Q100,80 108,73" fill="none" stroke="#7a2e3a" stroke-width="2.4" stroke-linecap="round"/>`;
+    else o += `<path d="M92,73 Q100,80 108,73" fill="none" stroke="${isMale(c) ? '#7a2e3a' : '#c8365f'}" stroke-width="${isMale(c) ? 2.4 : 3}" stroke-linecap="round"/>`;
   }
   if (c.moustache) o += `<path d="M86,72 Q90,64 100,67.5 Q110,64 114,72 Q108,70 100,71.5 Q92,70 86,72 Z" fill="${fh}" stroke="${dark(fh, 0.3)}" stroke-width="1.6" stroke-linejoin="round"/>`;
   if (c.glasses) {
@@ -712,6 +712,21 @@ function drawHead(c, act) {
   return o;
 }
 
+// segni che fanno capire subito maschio o femmina: ciglia e orecchini (donne e ragazze), fiocco (ragazze),
+// sopracciglia più spesse (uomini e ragazzi)
+function genderMarks(c, hat) {
+  const bc = c.age === 'old' ? '#d2d2d8' : dark(HAIR[c.hairCol], 0.15);
+  if (isMale(c)) return `<path d="M82.5,50.5 Q89,46.5 94.5,50 M105.5,50 Q111,46.5 117.5,50.5" fill="none" stroke="${bc}" stroke-width="${c.age === 'old' ? 3.6 : 3.4}" stroke-linecap="round"/>`;
+  let o = `<path d="M85.6,57.2 L82.6,54.6 M87.6,56.3 L86.2,53.1 M114.4,57.2 L117.4,54.6 M112.4,56.3 L113.8,53.1" stroke="#1d1620" stroke-width="1.6" stroke-linecap="round"/>`;
+  const gold = '#f2c230', gd = '#a8811a';
+  if (c.gender === 'woman') o += `<path d="M70,68 L70,71 M130,68 L130,71" stroke="${gd}" stroke-width="1.4"/>` + circ(70, 75, 4, gold, `stroke="${gd}" stroke-width="1.4"`) + circ(130, 75, 4, gold, `stroke="${gd}" stroke-width="1.4"`);
+  else o += circ(70, 69.5, 2.6, '#ff5d8f', 'stroke="#b8325c" stroke-width="1.2"') + circ(130, 69.5, 2.6, '#ff5d8f', 'stroke="#b8325c" stroke-width="1.2"');
+  if (c.gender === 'girl' && !hat) {   // fiocco sui capelli
+    const k = '#ff5d8f', d = '#b8325c';
+    o += `<g transform="translate(121,33) rotate(20)"><path d="M0,0 L-11,-7 L-11,7 Z M0,0 L11,-7 L11,7 Z" fill="${k}" stroke="${d}" stroke-width="1.6" stroke-linejoin="round"/>${circ(0, 0, 3.4, k, `stroke="${d}" stroke-width="1.6"`)}</g>`;
+  }
+  return o;
+}
 // sposta braccia e gambe per la corporatura (spalle e fianchi più larghi o più stretti)
 function bodyPose(c, act) {
   act = act || ACT[c.action];
@@ -753,7 +768,7 @@ function drawPersonBase(c, noScale, hk) {
     else o += tube([pts[0], lerp(pts[0], pts[1], 0.52)], bw.sleeve, sc, 'round');
   });
   // testa
-  o += drawHead(c, act) + hairFront(c) + (hk.hat ? hk.hat(c) : '');
+  o += drawHead(c, act) + hairFront(c) + genderMarks(c, !!hk.hat) + (hk.hat ? hk.hat(c) : '');
   o += props.held + drawHand(A.L[1], A.L[2], sk, handKind(act.arms, 'L')) + drawHand(A.R[1], A.R[2], sk, handKind(act.arms, 'R')) + props.fx;
   const s = noScale ? 1 : HSC[c.height];
   return s === 1 ? o : `<g transform="translate(100,392) scale(${s}) translate(-100,-392)">${o}</g>`;
@@ -780,7 +795,8 @@ function genPerson(gender, usedNames) {
   c.hairCol = c.age === 'old' ? wpick([['grey', 0.8], ['black', 0.05], ['brown', 0.1], ['blonde', 0.05]])
     : c.age === 'middle-aged' ? wpick([['black', 0.3], ['brown', 0.3], ['blonde', 0.15], ['red', 0.1], ['grey', 0.15]])
     : wpick([['black', 0.25], ['brown', 0.3], ['blonde', 0.25], ['red', 0.2]]);
-  c.hairLen = isMale(c) ? wpick([['short', 0.6], ['medium-length', 0.3], ['long', 0.1]]) : wpick([['short', 0.2], ['medium-length', 0.35], ['long', 0.45]]);
+  // maschi sempre con i capelli corti, femmine medi o lunghi: così nel disegno non si confondono
+  c.hairLen = isMale(c) ? 'short' : wpick([['medium-length', 0.45], ['long', 0.55]]);
   c.hairType = wpick([['straight', 0.4], ['wavy', 0.3], ['curly', 0.3]]);
   const adultMan = gender === 'man';
   c.beard = adultMan && Math.random() < (c.age === 'old' ? 0.45 : 0.35);
@@ -1000,7 +1016,15 @@ const HELD = {
   hairdresser: (c, A) => { const R = A.R[2], L = A.L[2]; return `<g transform="rotate(-30 ${R[0]} ${R[1]})"><circle cx="${R[0] - 5}" cy="${R[1] + 6}" r="5" fill="none" stroke="#e63946" stroke-width="2.6"/><circle cx="${R[0] + 5}" cy="${R[1] + 6}" r="5" fill="none" stroke="#e63946" stroke-width="2.6"/><path d="M${R[0] - 3},${R[1] + 2} L${R[0] + 4},${R[1] - 26} M${R[0] + 3},${R[1] + 2} L${R[0] - 4},${R[1] - 26}" stroke="#9aa3ad" stroke-width="3.2" stroke-linecap="round"/></g>`
     + `<g transform="rotate(25 ${L[0]} ${L[1]})"><rect x="${L[0] - 4}" y="${L[1] - 30}" width="8" height="30" rx="2" fill="#1f1f26"/>${[0, 1, 2, 3, 4, 5].map(i => `<path d="M${L[0] - 4},${L[1] - 27 + i * 5} l-5,0" stroke="#1f1f26" stroke-width="1.8"/>`).join('')}</g>`; },
   journalist: (c, A) => { const R = A.R[2]; return `<rect x="${R[0] - 4}" y="${R[1] - 4}" width="8" height="26" rx="3" fill="#2b2b33"/><rect x="${R[0] - 9}" y="${R[1] - 18}" width="18" height="14" rx="2" fill="#e63946"/><text x="${R[0]}" y="${R[1] - 8}" text-anchor="middle" font-family="Arial Black,Arial" font-size="6" font-weight="900" fill="#ffffff">NEWS</text>` + circ(R[0], R[1] - 27, 10, '#7d838d', 'stroke="#3a3e45" stroke-width="2"'); },
-  mechanic: (c, A) => { const L = A.L[2]; return `<g transform="rotate(-20 ${L[0]} ${L[1]})"><rect x="${L[0] - 4}" y="${L[1] - 48}" width="8" height="54" rx="3" fill="#9aa3ad" stroke="#5b6270" stroke-width="1.6"/><path d="M${L[0] - 12},${L[1] - 50} a12,12 0 1,1 24,0 l-6,0 l0,-8 l-12,0 l0,8 Z" fill="#9aa3ad" stroke="#5b6270" stroke-width="1.6"/></g>`; },
+  // meccanico: una ruota (gomma e cerchione) tenuta dall'alto con la sinistra, la chiave inglese alzata nella destra
+  mechanic: (c, A) => { const L = A.L[2], R = A.R[2], tx = L[0] - 2, ty = L[1] + 22;
+    let o = circ(tx, ty, 23, '#2b2b33', 'stroke="#111" stroke-width="2"') + circ(tx, ty, 13, '#c9ced6', 'stroke="#6b7280" stroke-width="2"') + circ(tx, ty, 4.5, '#6b7280');
+    [0, 72, 144, 216, 288].forEach(a => { const r = a * Math.PI / 180; o += circ((tx + Math.cos(r) * 9).toFixed(1), (ty + Math.sin(r) * 9).toFixed(1), 1.8, '#4a4d57'); });
+    [20, 65, 110, 155, 200, 245, 290, 335].forEach(a => { const r = a * Math.PI / 180; o += `<path d="M${(tx + Math.cos(r) * 17.5).toFixed(1)},${(ty + Math.sin(r) * 17.5).toFixed(1)} L${(tx + Math.cos(r) * 22).toFixed(1)},${(ty + Math.sin(r) * 22).toFixed(1)}" stroke="#55585f" stroke-width="2.4"/>`; });
+    o += `<g transform="rotate(14 ${R[0]} ${R[1]})"><rect x="${R[0] - 4.5}" y="${R[1] - 50}" width="9" height="60" rx="3" fill="#b8bec7" stroke="#5b6270" stroke-width="1.8"/>`
+      + `<path d="M${R[0] - 4.5},${R[1] - 48} L${R[0] - 11},${R[1] - 58} L${R[0] - 9},${R[1] - 72} L${R[0] - 3},${R[1] - 72} L${R[0] - 3},${R[1] - 60} L${R[0] + 3},${R[1] - 60} L${R[0] + 3},${R[1] - 72} L${R[0] + 9},${R[1] - 72} L${R[0] + 11},${R[1] - 58} L${R[0] + 4.5},${R[1] - 48} Z" fill="#b8bec7" stroke="#5b6270" stroke-width="1.8" stroke-linejoin="round"/>`
+      + circ(R[0], R[1] + 16, 9, '#b8bec7', 'stroke="#5b6270" stroke-width="1.8"') + circ(R[0], R[1] + 16, 4.5, '#eef2f8', 'stroke="#5b6270" stroke-width="1.5"') + '</g>';
+    return o; },
   office: (c, A) => { const R = A.R[2], L = A.L[2]; return `<rect x="${R[0] - 7}" y="${R[1] - 26}" width="12" height="26" rx="3" fill="#2b2b33" stroke="#111" stroke-width="1.4"/><path d="M${L[0] - 8},${L[1] + 4} q8,-10 16,0" fill="none" stroke="#4d2e18" stroke-width="3"/><rect x="${L[0] - 20}" y="${L[1] + 4}" width="40" height="28" rx="3" fill="#7a4b2a" stroke="#4d2e18" stroke-width="2"/><rect x="${L[0] - 3}" y="${L[1] + 12}" width="6" height="5" fill="#ffd166"/>`; },
   plumber: (c, A) => { const R = A.R[2]; return `<path d="M${R[0]},${R[1] - 6} L${R[0] + 4},${R[1] + 52}" stroke="#b07a45" stroke-width="5" stroke-linecap="round"/><path d="M${R[0] - 12},${R[1] + 68} Q${R[0] + 4},${R[1] + 40} ${R[0] + 20},${R[1] + 68} Z" fill="#e63946" stroke="#9e1d29" stroke-width="2"/>`; },
   police: () => '',
@@ -1017,7 +1041,7 @@ const JOB_DRESS = {
   factory:     { arms: 'front',    top: 'charcoal', pants: '#8d97a6' },
   hairdresser: { arms: 'camera',   top: 'pink',     pants: '#2e2e38' },
   journalist:  { arms: 'mic',      top: 'white',    pants: '#34353f', sleeve: 'long', sleeveCol: '#34353f' },
-  mechanic:    { arms: 'guitar',   top: 'grey',     pants: '#2c3e63' },
+  mechanic:    { arms: 'mechanic', top: 'grey',     pants: '#2c3e63' },
   nurse:       { arms: 'bags',     top: 'teal',     pants: '#2a9d8f' },
   office:      { arms: 'ear',      top: 'white',    pants: '#34353f', sleeve: 'long', sleeveCol: '#ffffff' },
   plumber:     { arms: 'leash',    top: 'yellow',   pants: '#2f7d4f' },
@@ -1026,6 +1050,8 @@ const JOB_DRESS = {
   teacher:     { arms: 'read',     top: 'cream',    pants: '#7a5236' },
   waiter:      { arms: 'throw',    top: 'white',    pants: '#1f1f26', sleeve: 'long', sleeveCol: '#ffffff' },
 };
+// meccanico: braccio sinistro giù di lato (tiene la ruota), destro piegato in alto (la chiave inglese)
+ARMS.mechanic = { L: [SL, [64, 154], [58, 194]], R: [SR, [148, 140], [146, 100]] };
 function drawPerson(c, noScale) {
   if (!c.job) return drawPersonBase(c, noScale, null);
   const J = JOB_DRESS[c.job];
@@ -1076,6 +1102,8 @@ THEME = {
   askHint: '💬 <b>Is he / she going to …?</b> (work in an office, wear special clothes, fix things…) · <b>Is it a boy / a girl?</b> · <b>Is he / she going to be a / an …?</b>',
   bonusHint: s => `${Pr(s)}'s going to be ${art(jobWord(s))}… ${Pr(s)}'s going to… ${Pr(s)} isn't going to…`,
   bonusRule: 'going to, a / an, lessico dei lavori',
+  // tutte le frasi: il lavoro e una frase per ogni domanda (sì e no)
+  sentences: c => { const P = Pr(c); return [`${c.name} is going to be ${aJob(c)}.`, ...FACTS.filter(f => fact(c, f.k)).map(f => `${P}'s going to ${f.v}.`), ...FACTS.filter(f => !fact(c, f.k)).map(f => `${P} isn't going to ${f.v}.`)]; },
   vocab: [['Jobs', JOB_LIST.map(j => JOB_W[j]).concat(['waitress'])], ['Is he / she going to …?', FACTS.map(f => f.v)]],
 };
 
@@ -1621,6 +1649,9 @@ function composeNote() {
   return parts.join(' | ');
 }
 
+// la descrizione del personaggio, una frase per riga (per la finestra docente)
+const sentencesOf = c => THEME.sentences ? THEME.sentences(c) : (describe(c).match(/[^.!?]+[.!?]+/g) || [describe(c)]).map(x => x.trim());
+
 // ══════════════════════════════════════════════════════════════════
 //  FINESTRA DOCENTE (secondo schermo): Guess Who e Oral test
 // ══════════════════════════════════════════════════════════════════
@@ -1638,6 +1669,7 @@ button:hover{border-color:#3ec6ff}button.pri{background:#3ec6ff;color:#06131c;bo
 button.on{outline:2px solid #ffd166}button.used{opacity:.4}button:disabled{opacity:.3;cursor:default}
 .sec{display:flex;gap:14px;align-items:center;background:#161e2e;border:1px solid rgba(255,209,102,.35);border-radius:14px;padding:10px 12px}
 .sec svg{width:120px;height:120px;background:#f4f7fb;border-radius:12px;flex:none}
+.sents{margin:6px 0 2px;padding-left:20px;font-size:14px;color:#eef2f8;line-height:1.5}.sents li{margin:1px 0}.sents li::marker{color:#ffd166;font-weight:700}
 .sec .nm{font-size:26px;font-weight:900;color:#ffd166}.sec .lb{font-size:11px;color:#97a3bd;text-transform:uppercase;letter-spacing:.08em}.sec .ds{font-size:13.5px;color:#cfd8e6;margin-top:4px;line-height:1.45}
 .turn{font-size:16px;margin:12px 0 6px}.turn b{color:#ffd166}
 .cat{margin:8px 0}.cat .cl{font-size:12px;color:#97a3bd;font-weight:700;margin-bottom:4px}
@@ -1768,8 +1800,8 @@ function renderTWGame() {
   const s = secretC();
   if (!s) { tw('t-sec').innerHTML = '<div class="empty">Premi 🎲 Nuovo round.</div>'; return; }
   const up = state.board.length - state.down.size;
-  tw('t-sec').innerHTML = `${svgHead(s)}<div><div class="lb">Personaggio segreto · round ${G.round}</div><div class="nm">★ ${esc(s.name)}</div><div class="ds">${esc(describe(s))}</div><div class="ds" style="color:#97a3bd">In piedi: ${up} su ${state.board.length} · domande: ${G.qc}</div></div>`;
-  tw('t-turn').innerHTML = G.won ? `🎉 Round vinto da <b>${esc(teamName(G.winner))}</b>` : `Tocca a: <b>${esc(teamName(G.turn))}</b>${askerName(G.turn) ? ` — <b>${esc(askerName(G.turn))}</b>` : ''}`;
+  tw('t-sec').innerHTML = `${svgHead(s)}<div><div class="lb">Personaggio segreto · round ${G.round}</div><div class="nm">★ ${esc(s.name)}</div><div class="lb" style="margin-top:6px">📝 Descrizione del personaggio</div><ol class="sents">${sentencesOf(s).map(x => `<li>${esc(x)}</li>`).join('')}</ol><div class="ds" style="color:#97a3bd">In piedi: ${up} su ${state.board.length} · domande: ${G.qc}</div></div>`;
+  tw('t-turn').innerHTML = G.won ? `🎉 Round vinto da <b>${esc(teamName(G.winner))}</b>` : `Tocca a: <b>${esc(teamName(G.turn))}</b>${asker(G.turn) ? ` — <b>${esc(asker(G.turn))}</b>` : ''}`;
   tw('t-pron-he').classList.toggle('on', G.pron === 'he'); tw('t-pron-she').classList.toggle('on', G.pron === 'she');
   tw('t-tts').checked = G.tts;
   tw('t-auto1').classList.toggle('on', G.autoFlip); tw('t-auto0').classList.toggle('on', !G.autoFlip);
@@ -1777,7 +1809,7 @@ function renderTWGame() {
   tw('t-guess').innerHTML = state.board.map((c, i) => state.down.has(i) ? '' : `<button data-act="guess" data-i="${i}" class="${i === state.secret ? 'sec2' : ''}" ${G.won ? 'disabled' : ''}>${i === state.secret ? '★ ' : ''}${esc(THEME.guessQ(c))}</button>`).join('');
   // carte a mano: i ragazzi dicono chi togliere, tu clicchi (oppure tocchi la carta alla LIM)
   tw('t-manual').innerHTML = G.autoFlip ? '' : `<h2>✋ Abbassa / rialza <span style="text-transform:none;letter-spacing:0;font-weight:500">(un clic qui o sulla carta alla LIM)</span></h2><div class="gs">${state.board.map((c, i) => `<button data-act="flip" data-i="${i}" class="${state.down.has(i) ? 'used' : ''}" title="${state.down.has(i) ? 'Rialza' : 'Abbassa'}">${state.down.has(i) ? '⬆️' : '⬇️'} ${i === state.secret ? '★ ' : ''}${esc(c.name)}</button>`).join('')}</div>`;
-  tw('t-bonus').innerHTML = G.won && G.bonus === 'pending' ? `<div class="bonus"><b>⭐ Bonus:</b> ${G.describer ? `<b style="color:#ffd166">${esc(dispOf(G.describer))}</b> (${esc(teamName(G.winner))})` : esc(teamName(G.winner))} descrive ${esc(s.name)}.${(G.lineup[G.winner] || []).length > 1 ? ' <button data-act="redraw" title="Estrai un altro alunno della squadra">🎲 Un altro</button>' : ''} Completa e corretta (${esc(THEME.bonusRule)})? <div class="bar" style="margin-top:8px"><button class="ok" data-act="bonus" data-v="1">⭐ Sì, +2</button><button data-act="bonus" data-v="0">✗ No</button><button class="pri" data-act="newround">🎲 Nuovo round</button></div></div>`
+  tw('t-bonus').innerHTML = G.won && G.bonus === 'pending' ? `<div class="bonus"><b>⭐ Bonus:</b> ${G.describer ? `<b style="color:#ffd166">${esc(G.describer)}</b> (${esc(teamName(G.winner))})` : esc(teamName(G.winner))} descrive ${esc(s.name)}.${(G.lineup[G.winner] || []).length > 1 ? ' <button data-act="redraw" title="Estrai un altro alunno della squadra">🎲 Un altro</button>' : ''} Completa e corretta (${esc(THEME.bonusRule)})? <div class="bar" style="margin-top:8px"><button class="ok" data-act="bonus" data-v="1">⭐ Sì, +2</button><button data-act="bonus" data-v="0">✗ No</button><button class="pri" data-act="newround">🎲 Nuovo round</button></div></div>`
     : G.won ? `<div class="bonus">${G.bonus === 'yes' ? '⭐ Bonus dato (+2).' : 'Nessun bonus.'} <button class="pri" data-act="newround" style="margin-left:8px">🎲 Nuovo round</button></div>` : '';
   tw('t-nteams').innerHTML = [2, 3, 4, 5, 6].map(n => `<button data-act="nteams" data-n="${n}" class="${nTeams() === n ? 'on' : ''}">${n}</button>`).join('');
   // classe e alunni
@@ -1786,7 +1818,7 @@ function renderTWGame() {
   const co = classObj(), ab = new Set(G.absent || []);
   tw('t-roster').innerHTML = !classes.length ? '<div class="sub">👥 Nessun elenco di classi in questo browser: apri MyClass almeno una volta su questo computer (o importa l\'elenco in un torneo VocabDuel con 📂 Importa da MyClass).</div>'
     : !co ? '<div class="sub">Scegli la classe: poi 🎲 Squadre a caso, oppure un clic sugli alunni per metterli in squadra.</div>'
-    : `<div class="sub" style="margin:0">Clic su un alunno: squadra ${G.teams.map((n, t) => 'ABCDEF'[t]).join(' → ')} → assente. ${co.studenti.filter(s => teamOf(s.k) < 0 && !ab.has(s.k)).length ? `<b style="color:#ffb547">${co.studenti.filter(s => teamOf(s.k) < 0 && !ab.has(s.k)).length} senza squadra</b>` : ''}</div><div class="stu">${co.studenti.map(s => { const t = teamOf(s.k); return `<button data-act="stu" data-k="${esc(s.k)}" class="${t >= 0 ? 't' + t : ab.has(s.k) ? 'ab' : ''}" title="${esc(s.k)}">${esc(s.d)}${t >= 0 ? `<i>${'ABCDEF'[t]}</i>` : ''}</button>`; }).join('')}</div>`;
+    : `<div class="sub" style="margin:0">Clic su un alunno: squadra ${G.teams.map((n, t) => 'ABCDEF'[t]).join(' → ')} → assente. ${co.studenti.filter(s => teamOf(s.k) < 0 && !ab.has(s.k)).length ? `<b style="color:#ffb547">${co.studenti.filter(s => teamOf(s.k) < 0 && !ab.has(s.k)).length} senza squadra</b>` : ''}</div><div class="stu">${co.studenti.map(s => { const t = teamOf(s.k); return `<button data-act="stu" data-k="${esc(s.k)}" class="${t >= 0 ? 't' + t : ab.has(s.k) ? 'ab' : ''}" title="${esc(s.k)}">${esc(s.k)}${t >= 0 ? `<i>${'ABCDEF'[t]}</i>` : ''}</button>`; }).join('')}</div>`;
   const box = tw('t-teams');
   if (+box.dataset.n !== nTeams()) {   // si ridisegna solo se cambia il numero: chi sta scrivendo un nome non perde il cursore
     box.dataset.n = nTeams();
@@ -1794,7 +1826,7 @@ function renderTWGame() {
   }
   G.teams.forEach((n, t) => { const el = tw('t-team' + t); if (teacherWin.document.activeElement !== el) el.value = teamName(t); tw('t-sc' + t).textContent = G.score[t]; tw('t-sc' + t).parentElement.style.outline = !G.won && G.turn === t ? '2px solid #ffd166' : '';
     const L = G.lineup[t] || [], cur = asker(t);
-    tw('t-mem' + t).innerHTML = L.length ? L.map(k => k === cur ? `<b>▶ ${esc(dispOf(k))}</b>` : esc(dispOf(k))).join(' · ') : (G.cls ? '<i style="opacity:.6">nessun alunno</i>' : ''); });
+    tw('t-mem' + t).innerHTML = L.length ? L.map(k => k === cur ? `<b>▶ ${esc(k)}</b>` : esc(k)).join(' · ') : (G.cls ? '<i style="opacity:.6">nessun alunno</i>' : ''); });
 }
 function renderTWOral() {
   const c = state.oral.c; if (!c) return;
