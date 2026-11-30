@@ -851,11 +851,12 @@ const bodySent = c => c.body === 'overweight' ? `${Pr(c)}'s got a big build.` : 
 const FACE_W = { beard: 'a beard', moustache: 'a moustache', glasses: 'glasses', braces: 'braces', freckles: 'freckles' };
 const CAT_LBL = { person: '👤 Person', age: '🎂 Age', height: '📏 Height', body: '⚖️ Body', hlen: '💇 Hair length', htype: '〰️ Hair type', hcol: '🎨 Hair colour', face: '👓 Face', action: '🏃 Action' };
 
-// kind: who (Is it a girl?) · be (Is he tall?) · got (Has she got curly hair?) · act (Is he running?)
+// kind: who (Is it female?) · be (Is he tall?) · got (Has she got curly hair?) · act (Is he running?)
 function baseFeatures() {
   const F = [];
   const add = (id, cat, kind, word, test) => F.push({ id, cat, kind, word, test });
-  ['boy', 'girl', 'man', 'woman'].forEach(g => add('g_' + g, 'person', 'who', `a ${g}`, c => c.gender === g));
+  // solo maschio / femmina (boy e man, girl e woman si confondevano): l'età la dicono le domande sull'età
+  add('g_male', 'person', 'who', 'male', isMale); add('g_female', 'person', 'who', 'female', c => !isMale(c));
   ['young', 'middle-aged', 'old'].forEach(a => add('a_' + a, 'age', 'be', a, c => c.age === a));
   Object.keys(HEIGHT_W).forEach(v => add('h_' + v, 'height', 'be', HEIGHT_W[v], c => c.height === v));
   Object.keys(BODY_W).forEach(v => v === 'overweight' ? add('b_' + v, 'body', 'got', 'a big build', c => c.body === v) : add('b_' + v, 'body', 'be', BODY_W[v], c => c.body === v));
@@ -898,8 +899,8 @@ function describe(c) {
 // indizi per At home: ognuno con il suo filtro
 function cluesFor(c) {
   const P = Pr(c), out = [];
-  out.push({ t: `It's a ${c.gender}.`, f: x => x.gender === c.gender });
-  if (c.age !== 'young') out.push({ t: `${P}'s ${c.age}.`, f: x => x.age === c.age });
+  out.push({ t: `It's ${isMale(c) ? 'male' : 'female'}.`, f: x => isMale(x) === isMale(c) });
+  out.push({ t: `${P}'s ${c.age}.`, f: x => x.age === c.age });
   out.push({ t: `${P}'s ${HEIGHT_W[c.height]}.`, f: x => x.height === c.height });
   out.push({ t: bodySent(c), f: x => x.body === c.body });
   out.push(c.bald ? { t: `${P}'s bald.`, f: x => x.bald } : { t: `${P}'s got ${hairPhrase(c)}.`, f: x => !x.bald && x.hairLen === c.hairLen && x.hairType === c.hairType && x.hairCol === c.hairCol });
@@ -916,7 +917,7 @@ var THEME = {
   cats: ['person', 'age', 'height', 'body', 'hlen', 'htype', 'hcol', 'face', 'action'], catLbl: CAT_LBL,
   guessQ: c => `Is it ${c.name}?`, guessYes: c => 'Yes, it is!', guessNo: c => "No, it isn't.",
   found: c => `Yes! It's ${c.name}!`, notFound: c => `No, it isn't ${c.name}. Try again!`, pickBtn: c => `✅ It's ${isMale(c) ? 'him' : 'her'}!`,
-  askHint: '💬 <b>Is he / she …?</b> (tall, young, bald…) · <b>Has he / she got …?</b> (long hair, a beard, glasses…) · <b>Is he / she …ing?</b> · <b>Is it …?</b>',
+  askHint: '💬 <b>Is he / she …?</b> (tall, young, bald…) · <b>Has he / she got …?</b> (long hair, a beard, glasses…) · <b>Is he / she …ing?</b> · <b>Is it male / female?</b> · <b>Is it …?</b>',
   bonusHint: s => `${Pr(s)}'s… ${Pr(s)}'s got… ${Pr(s)}'s …ing.`,
   bonusRule: 'be, have got, ordine degli aggettivi, -ing',
 };

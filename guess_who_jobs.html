@@ -850,11 +850,12 @@ const bodySent = c => c.body === 'overweight' ? `${Pr(c)}'s got a big build.` : 
 const FACE_W = { beard: 'a beard', moustache: 'a moustache', glasses: 'glasses', braces: 'braces', freckles: 'freckles' };
 const CAT_LBL = { person: '👤 Person', age: '🎂 Age', height: '📏 Height', body: '⚖️ Body', hlen: '💇 Hair length', htype: '〰️ Hair type', hcol: '🎨 Hair colour', face: '👓 Face', action: '🏃 Action' };
 
-// kind: who (Is it a girl?) · be (Is he tall?) · got (Has she got curly hair?) · act (Is he running?)
+// kind: who (Is it female?) · be (Is he tall?) · got (Has she got curly hair?) · act (Is he running?)
 function baseFeatures() {
   const F = [];
   const add = (id, cat, kind, word, test) => F.push({ id, cat, kind, word, test });
-  ['boy', 'girl', 'man', 'woman'].forEach(g => add('g_' + g, 'person', 'who', `a ${g}`, c => c.gender === g));
+  // solo maschio / femmina (boy e man, girl e woman si confondevano): l'età la dicono le domande sull'età
+  add('g_male', 'person', 'who', 'male', isMale); add('g_female', 'person', 'who', 'female', c => !isMale(c));
   ['young', 'middle-aged', 'old'].forEach(a => add('a_' + a, 'age', 'be', a, c => c.age === a));
   Object.keys(HEIGHT_W).forEach(v => add('h_' + v, 'height', 'be', HEIGHT_W[v], c => c.height === v));
   Object.keys(BODY_W).forEach(v => v === 'overweight' ? add('b_' + v, 'body', 'got', 'a big build', c => c.body === v) : add('b_' + v, 'body', 'be', BODY_W[v], c => c.body === v));
@@ -897,8 +898,8 @@ function describe(c) {
 // indizi per At home: ognuno con il suo filtro
 function cluesFor(c) {
   const P = Pr(c), out = [];
-  out.push({ t: `It's a ${c.gender}.`, f: x => x.gender === c.gender });
-  if (c.age !== 'young') out.push({ t: `${P}'s ${c.age}.`, f: x => x.age === c.age });
+  out.push({ t: `It's ${isMale(c) ? 'male' : 'female'}.`, f: x => isMale(x) === isMale(c) });
+  out.push({ t: `${P}'s ${c.age}.`, f: x => x.age === c.age });
   out.push({ t: `${P}'s ${HEIGHT_W[c.height]}.`, f: x => x.height === c.height });
   out.push({ t: bodySent(c), f: x => x.body === c.body });
   out.push(c.bald ? { t: `${P}'s bald.`, f: x => x.bald } : { t: `${P}'s got ${hairPhrase(c)}.`, f: x => !x.bald && x.hairLen === c.hairLen && x.hairType === c.hairType && x.hairCol === c.hairCol });
@@ -915,7 +916,7 @@ var THEME = {
   cats: ['person', 'age', 'height', 'body', 'hlen', 'htype', 'hcol', 'face', 'action'], catLbl: CAT_LBL,
   guessQ: c => `Is it ${c.name}?`, guessYes: c => 'Yes, it is!', guessNo: c => "No, it isn't.",
   found: c => `Yes! It's ${c.name}!`, notFound: c => `No, it isn't ${c.name}. Try again!`, pickBtn: c => `✅ It's ${isMale(c) ? 'him' : 'her'}!`,
-  askHint: '💬 <b>Is he / she …?</b> (tall, young, bald…) · <b>Has he / she got …?</b> (long hair, a beard, glasses…) · <b>Is he / she …ing?</b> · <b>Is it …?</b>',
+  askHint: '💬 <b>Is he / she …?</b> (tall, young, bald…) · <b>Has he / she got …?</b> (long hair, a beard, glasses…) · <b>Is he / she …ing?</b> · <b>Is it male / female?</b> · <b>Is it …?</b>',
   bonusHint: s => `${Pr(s)}'s… ${Pr(s)}'s got… ${Pr(s)}'s …ing.`,
   bonusRule: 'be, have got, ordine degli aggettivi, -ing',
 };
@@ -964,7 +965,7 @@ const JT = {
   waiter:      [0, 1, 1, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 1],
 };
 const fact = (c, k) => !!JT[c.job][FACTS.findIndex(f => f.k === k)];
-// lavori con le stesse risposte: sul tabellone sono sempre un ragazzo e una ragazza (Is it a boy?)
+// lavori con le stesse risposte: sul tabellone sono sempre un ragazzo e una ragazza (Is it male?)
 const JOB_TWINS = [['doctor', 'nurse'], ['electrician', 'plumber']];
 
 // ── disegno: divisa, cappello e attrezzo di ogni lavoro ──
@@ -1082,7 +1083,7 @@ function genBoard(n) {
 }
 function baseFeatures() {
   const F = [];
-  ['boy', 'girl'].forEach(gg => F.push({ id: 'g_' + gg, cat: 'person', kind: 'who', word: `a ${gg}`, test: c => c.gender === gg }));
+  F.push({ id: 'g_male', cat: 'person', kind: 'who', word: 'male', test: isMale }, { id: 'g_female', cat: 'person', kind: 'who', word: 'female', test: c => !isMale(c) });
   FACTS.forEach(f => F.push({ id: 'j_' + f.k, cat: f.cat, kind: 'be', word: `going to ${f.v}`, test: c => fact(c, f.k) }));
   return F;
 }
@@ -1092,16 +1093,16 @@ function describe(c) {
   return `${c.name} is going to be ${aJob(c)}. ${P}'s going to ${listJoin(yes.slice(0, 3))}.` + (no.length ? ` ${P} isn't going to ${no[0]}.` : '');
 }
 function cluesFor(c) {
-  const P = Pr(c), out = [{ t: `It's a ${c.gender}.`, f: x => x.gender === c.gender }];
+  const P = Pr(c), out = [{ t: `It's ${isMale(c) ? 'male' : 'female'}.`, f: x => isMale(x) === isMale(c) }];
   FACTS.forEach(f => out.push(fact(c, f.k) ? { t: `${P}'s going to ${f.v}.`, f: x => fact(x, f.k) } : { t: `${P} isn't going to ${f.v}.`, f: x => !fact(x, f.k), neg: true }));
   return out;
 }
 THEME = {
   key: 'gwj', title: 'Guess Who? · Jobs', n: 16, oral: false,
-  cats: ['person', 'where', 'what', 'more'], catLbl: { person: '👤 Boy or girl?', where: '📍 Where?', what: '🛠️ What?', more: '➕ More' },
+  cats: ['person', 'where', 'what', 'more'], catLbl: { person: '👤 Male or female?', where: '📍 Where?', what: '🛠️ What?', more: '➕ More' },
   guessQ: c => `Is ${pr(c)} going to be ${aJob(c)}?`, guessYes: c => `Yes, ${pr(c)} is!`, guessNo: c => `No, ${pr(c)} isn't.`,
   found: c => `Yes! ${c.name} is going to be ${aJob(c)}!`, notFound: c => `No! ${c.name} isn't the one. Try again!`, pickBtn: c => `✅ It's ${isMale(c) ? 'him' : 'her'}!`,
-  askHint: '💬 <b>Is he / she going to …?</b> (work in an office, wear special clothes, fix things…) · <b>Is it a boy / a girl?</b> · <b>Is he / she going to be a / an …?</b>',
+  askHint: '💬 <b>Is he / she going to …?</b> (work in an office, wear special clothes, fix things…) · <b>Is it male / female?</b> · <b>Is he / she going to be a / an …?</b>',
   bonusHint: s => `${Pr(s)}'s going to be ${art(jobWord(s))}… ${Pr(s)}'s going to… ${Pr(s)} isn't going to…`,
   bonusRule: 'going to, a / an, lessico dei lavori',
   // tutte le frasi: il lavoro e una frase per ogni domanda (sì e no)
