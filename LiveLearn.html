@@ -1258,7 +1258,7 @@ const CONFIG = {
       <div class="live-sidebar-header" style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
         <span>STUDENTI (<span id="live-count">0</span>)</span>
         <span style="display:flex;gap:4px;align-items:center;">
-        <button id="btn-next-pending" onclick="jumpToNextPending()" title="Salta allo studente successivo con risposte libere da valutare" style="display:none;font-size:9px;background:#f59e0b;color:#fff;border:0;border-radius:6px;padding:2px 7px;font-weight:800;cursor:pointer;white-space:nowrap;letter-spacing:0.2px;">📝 <span id="pending-count-label">0</span> da valutare</button>
+        <button id="btn-next-pending" onclick="jumpToNextPending()" title="Apre l'alunno successivo con risposte libere ancora da valutare (non le valuta: per valutarle tutte con l'AI usa 🤖 Valuta tutte)" style="display:none;font-size:9px;background:#f59e0b;color:#fff;border:0;border-radius:6px;padding:2px 7px;font-weight:800;cursor:pointer;white-space:nowrap;letter-spacing:0.2px;">📝 <span id="pending-count-label">0</span> da valutare ›</button>
         <button id="btn-ai-all-session" onclick="teacherAIScoreSession()" title="Valuta con l'AI le risposte libere ancora da correggere di tutti gli alunni della sessione" style="display:none;font-size:9px;background:#6c47ff;color:#fff;border:0;border-radius:6px;padding:2px 7px;font-weight:800;cursor:pointer;white-space:nowrap;letter-spacing:0.2px;">🤖 Valuta tutte</button>
         </span>
       </div>
@@ -11188,7 +11188,7 @@ function renderStudentResultsTeacher(name, response) {
     if (isFR && answers[i] && aiScoresRST[i] == null && manualScoresRST[i] == null) pendingFRCount++;
   });
   const aiAllBtn = (submitted && pendingFRCount > 0 && !isAttView)
-    ? '<button id="btn-teacher-ai-all" class="btn btn-sm" style="background:#ede9ff;color:#6c47ff;border-color:#c4b5fd;font-weight:800;" onclick="teacherAIScoreAll()" title="Valuta tutte le risposte libere con AI (usa la tua chiave Gemini)">🤖 Valuta con AI (' + pendingFRCount + ')</button>'
+    ? '<button id="btn-teacher-ai-all" class="btn btn-sm" style="background:#ede9ff;color:#6c47ff;border-color:#c4b5fd;font-weight:800;" onclick="teacherAIScoreAll()" title="Valuta con l\'AI le risposte libere di questo alunno (motore AI scelto in 🔑 API Key)">🤖 Valuta con AI (' + pendingFRCount + ')</button>'
     : '';
 
   // ── Riepilogo uscite dalla pagina (monitoraggio rientro) ──
@@ -19465,7 +19465,10 @@ async function scoreWithGemini(question, answer, apiKey, passageText) {
     const errData = await res.json().catch(() => ({}));
     const errMsg = errData?.error?.message || ('HTTP ' + res.status);
     const is429 = res.status === 429 || errMsg.toLowerCase().includes('quota') || errMsg.toLowerCase().includes('exhausted');
-    throw Object.assign(new Error(is429 ? 'Quota Gemini esaurita (429) — riprova tra qualche minuto' : 'Gemini: ' + errMsg), { status: res.status, is429 });
+    // Limite al minuto: Gemini dice dopo quanti secondi riprovare (RetryInfo)
+    const _ri = (errData?.error?.details || []).find(d => d && d.retryDelay);
+    const retryAfter = _ri ? parseFloat(_ri.retryDelay) : null;
+    throw Object.assign(new Error(is429 ? 'Quota Gemini esaurita (429) — riprova tra qualche minuto' : 'Gemini: ' + errMsg), { status: res.status, is429, retryAfter });
   }
   const data = await res.json();
   if (data.error) {
@@ -19828,14 +19831,33 @@ async function _aiScoreStudentFR(studentKey, soloChiuse) {
   const scoreKey = geminiKey || 'ollama-local';
   const newScores = {};
   const newFeedbacks = {};
-  let lastErr = null;
-  // Valutazione parallela — _scoreFreeResponse gestisce passage → Anthropic fallback
-  await Promise.all(pendingIdxs.map(async i => {
-    try {
-      const result = await _scoreFreeResponse(questions[i], answers[i], scoreKey, passageText);
-      if (result) { newScores[i] = result.score; newFeedbacks[i] = result.feedback; }
-    } catch(e) { lastErr = e; console.warn('AI score q' + i + ':', e.message); }
-  }));
+  let lastErr = null, fatalErr = null;
+  // AI locale (Ollama): una risposta alla volta, come la elabora Ollama.
+  // AI in cloud: poche alla volta, per non sforare il limite al minuto.
+  // _scoreFreeResponse gestisce passage → Anthropic fallback.
+  const queue = pendingIdxs.slice();
+  const worker = async () => {
+    while (queue.length && !fatalErr) {
+      const i = queue.shift();
+      try {
+        let result;
+        try { result = await _scoreFreeResponse(questions[i], answers[i], scoreKey, passageText); }
+        catch(e) {
+          // Limite al minuto di Gemini: si aspetta quanto chiede e si riprova una volta
+          if (!e.is429 || !(e.retryAfter > 0 && e.retryAfter <= 65)) throw e;
+          await new Promise(r => setTimeout(r, (e.retryAfter + 1) * 1000));
+          if (fatalErr) { queue.unshift(i); return; }
+          result = await _scoreFreeResponse(questions[i], answers[i], scoreKey, passageText);
+        }
+        if (result) { newScores[i] = result.score; newFeedbacks[i] = result.feedback; }
+      } catch(e) {
+        lastErr = e; console.warn('AI score q' + i + ':', e.message);
+        if (_aiErrFatal(e)) fatalErr = e;
+      }
+    }
+  };
+  const nWorkers = Math.min(_aiIsLocalProvider() ? 1 : 3, queue.length);
+  await Promise.all(Array.from({ length: nWorkers }, worker));
   if (!Object.keys(newScores).length) throw new Error(lastErr?.message || 'Nessun risultato AI ricevuto — controlla chiave Gemini/Anthropic o quota');
   // Scrittura batch su Firebase
   const updates = {};
@@ -19856,7 +19878,23 @@ async function _aiScoreStudentFR(studentKey, soloChiuse) {
   total = Math.round(total * 100) / 100;
   await ref.child('score').set(total);
   resp2.score = total;
-  return { n: Object.keys(newScores).length, pending: pendingIdxs.length, resp: resp2 };
+  const nOk = Object.keys(newScores).length;
+  return { n: nOk, pending: pendingIdxs.length, left: pendingIdxs.length - nOk, err: fatalErr, resp: resp2 };
+}
+// Motore AI che gira sul PC del docente (Ollama): Gemma, Llama, Qwen
+function _aiIsLocalProvider() {
+  const p = _SESSION_AI_PROVIDER || _AI_PROVIDER;
+  return p !== 'gemini' && p !== 'claude-haiku' && p !== 'claude-sonnet';
+}
+// Errori per cui è inutile continuare: limite o credito finiti, chiave
+// mancante o non valida, AI locale spenta
+function _aiErrFatal(e) {
+  return !!e && (!!e.is429 || /401|429|chiave|credito|quota|exhausted|raggiungibile/i.test(e.message || ''));
+}
+function _aiProvLabel() {
+  const p = _SESSION_AI_PROVIDER || _AI_PROVIDER;
+  return p === 'gemini' ? '☁️ Gemini' : p === 'claude-haiku' ? '🟤 Claude Haiku' : p === 'claude-sonnet' ? '⚫ Claude Sonnet'
+    : p === 'llama' ? '🟣 Llama (locale)' : p === 'qwen' ? '🔵 Qwen3 (locale)' : '🟢 Gemma (locale)';
 }
 
 async function teacherAIScoreAll() {
@@ -19872,6 +19910,8 @@ async function teacherAIScoreAll() {
     }
     renderStudentResultsTeacher(r.resp.name || studentKey, r.resp);
     _refreshPendingForStudent(studentKey, r.resp);
+    if (r.err) alert('Valutate ' + r.n + ' risposte su ' + r.pending + ', poi l\'AI si è fermata: ' + r.err.message +
+      '\n\nQuelle valutate sono salvate. Per le altre ripremi il pulsante, se serve dopo aver cambiato motore AI in 🔑 API Key.');
     if (btn) { btn.textContent = '✓ ' + r.n + ' valutate'; btn.style.background = 'var(--success)'; btn.style.color = '#fff'; setTimeout(() => { if (btn) { btn.textContent = '🤖 Valuta con AI'; btn.style.background = ''; btn.style.color = ''; btn.disabled = false; } }, 2500); }
   } catch(e) {
     console.error('teacherAIScoreAll error:', e);
@@ -19883,36 +19923,55 @@ async function teacherAIScoreAll() {
 // 🤖 Valuta tutte: le risposte libere ancora senza punteggio di TUTTI gli alunni
 // della sessione, un alunno dopo l'altro. Solo le risposte che l'alunno non
 // può più cambiare (consegnate, o nel Controllo docente domande già passate).
+// Se si ferma (limite dell'AI finito, chiave mancante, Ollama spento) il
+// pulsante diventa «Valuta le restanti»: ripremuto riparte da dove si era
+// fermato (le risposte già valutate non si rifanno), anche con un altro
+// motore AI scelto nel frattempo in 🔑 API Key.
 async function teacherAIScoreSession() {
-  if (!S.liveCode) return;
+  if (!S.liveCode || S._aiAllRunning) return;
+  const code = S.liveCode;
   const btn = document.getElementById('btn-ai-all-session');
-  const label = btn ? btn.textContent : '';
-  if (btn) { btn.disabled = true; btn.textContent = '⏳ …'; }
-  let valutate = 0, alunni = 0;
+  S._aiAllRunning = true;
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ …'; btn.title = 'Valutazione in corso con ' + _aiProvLabel(); }
+  let valutate = 0, alunni = 0, stopErr = null;
   const errori = [];
   try {
-    const all = (await db.ref('livelearn/responses/' + S.liveCode).get()).val() || {};
+    const all = (await db.ref('livelearn/responses/' + code).get()).val() || {};
     const keys = Object.keys(all).filter(k => all[k] && !all[k].removed);
     for (const [n, k] of keys.entries()) {
+      if (S.liveCode !== code) break;   // il docente ha aperto un'altra sessione
       if (btn) btn.textContent = '⏳ ' + (n + 1) + '/' + keys.length;
       try {
         const r = await _aiScoreStudentFR(k, true);
-        if (!r.n) continue;
-        valutate += r.n; alunni++;
-        if (r.resp.submittedAt) _refreshPendingForStudent(k, r.resp);   // badge 📝 della barra laterale
-        if (S.selectedStudent === k) renderStudentResultsTeacher(r.resp.name || k, r.resp);
+        if (r.n) {
+          valutate += r.n; alunni++;
+          if (r.resp.submittedAt) _refreshPendingForStudent(k, r.resp);   // badge 📝 della barra laterale
+          if (S.selectedStudent === k) renderStudentResultsTeacher(r.resp.name || k, r.resp);
+        }
+        // Limite finito a metà alunno: quelle valutate sono salvate, il resto no
+        if (r.err) { stopErr = r.err; break; }
       } catch(e) {
         errori.push((all[k].name || k) + ': ' + e.message);
-        // Chiave non valida o credito finito: inutile continuare con gli altri
-        if (/401|429|chiave|credito|quota/i.test(e.message)) break;
+        // Chiave non valida, limite o credito finito, AI locale spenta: inutile continuare
+        if (_aiErrFatal(e)) { stopErr = e; break; }
       }
     }
   } catch(e) { errori.push(e.message); }
-  if (btn) { btn.disabled = false; btn.textContent = label || '🤖 Valuta tutte'; }
-  alert((valutate ? '✅ ' + valutate + ' risposte libere valutate (' + alunni + (alunni === 1 ? ' alunno' : ' alunni') + ').'
-                  : 'Nessuna risposta libera da valutare.')
+  S._aiAllRunning = false;
+  // Pulsante «Valuta le restanti» finché resta qualcosa da valutare
+  S._aiAllStopped = (stopErr || errori.length) ? code : null;
+  if (btn) btn.disabled = false;
+  _aiAllBtnUpdate();
+  const msg = (valutate ? '✅ ' + valutate + ' risposte libere valutate (' + alunni + (alunni === 1 ? ' alunno' : ' alunni') + ').'
+                        : (stopErr || errori.length ? '⚠️ Nessuna risposta libera valutata.' : 'Nessuna risposta libera da valutare.'))
+    + (stopErr ? '\n\n⏸ Valutazione interrotta: ' + stopErr.message
+        + '\n\nLe risposte già valutate sono salvate. Per continuare premi di nuovo «🤖 Valuta le restanti»: riparte da dove si era fermata.'
+        + (stopErr.is429 || /429|quota|credito|exhausted/i.test(stopErr.message)
+            ? '\nSe il limite è finito, prima scegli un altro motore AI in 🔑 API Key (es. 🟢 Gemma sul tuo PC).' : '')
+      : '')
     + (errori.length ? '\n\nNon riuscite:\n' + errori.slice(0, 8).join('\n') : '')
-    + (S.liveMode === 'teacher' && !S.liveTournament ? '\n\nNel Controllo docente si valutano le domande già passate: quelle in corso le valuti quando vai avanti.' : ''));
+    + (S.liveMode === 'teacher' && !S.liveTournament ? '\n\nNel Controllo docente si valutano le domande già passate: quelle in corso le valuti quando vai avanti.' : '');
+  alert(msg);
 }
 // Il pulsante compare se l'attività ha risposte libere
 function _aiAllBtnUpdate() {
@@ -19921,6 +19980,15 @@ function _aiAllBtnUpdate() {
   const has = (S.liveActivity?.questions || []).some(q => q.type === 'free-response' ||
     (q.type === 'listening' && (q.subtype || q.question?.type) === 'free-response'));
   b.style.display = has ? 'inline-block' : 'none';
+  if (!S._aiAllRunning) {
+    const pend = (window._pendingFRKeys || []).length;
+    const resto = S._aiAllStopped && S._aiAllStopped === S.liveCode && pend > 0;
+    if (S._aiAllStopped && !resto) S._aiAllStopped = null;
+    b.textContent = resto ? '🤖 Valuta le restanti (' + pend + ')' : '🤖 Valuta tutte';
+    b.title = (resto ? 'Riprende la valutazione con l\'AI da dove si era fermata: valuta le risposte libere ancora da correggere'
+                     : 'Valuta con l\'AI le risposte libere ancora da correggere di tutti gli alunni della sessione')
+      + ' — motore AI: ' + _aiProvLabel() + ' (si cambia in 🔑 API Key)';
+  }
   _spkAIBtnUpdate();
 }
 
@@ -20351,6 +20419,7 @@ function _refreshPendingForStudent(studentKey, responseData) {
   const pendLbl = document.getElementById('pending-count-label');
   if (pendBtn) pendBtn.style.display = pendTotal > 0 ? 'inline-block' : 'none';
   if (pendLbl) pendLbl.textContent = pendTotal;
+  _aiAllBtnUpdate();   // conteggio di «Valuta le restanti»
 }
 
 
