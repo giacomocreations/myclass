@@ -5673,7 +5673,7 @@ function _simAvvia(mode) {
     questionStartTimes: [], questionEndTimes: [], joinedAt: Date.now(),
     aiScores: {}, aiFeedbacks: {}, aiAnalysisDone: true, recoveryAttempt: 0, spkTries: {}, spkNoMic: {}
   });
-  Object.keys(S).forEach(k => { if (/^(ddState_|matchShuffle_|matchColors_|roState_|reorderState_|catState_)/.test(k)) delete S[k]; });
+  Object.keys(S).forEach(k => { if (/^(ddState_|matchShuffle_|matchColors_|recMatchColors_|roState_|reorderState_|catState_)/.test(k)) delete S[k]; });
   closePreview && document.getElementById('modal-preview') && closePreview();
   showView('student-activity');
   renderQuestion();
@@ -16681,18 +16681,67 @@ function getMatchShuffle(qIndex) {
   return S['matchShuffle_' + qIndex] || S.shuffledRight || [];
 }
 
-function applyMatchPair(li, di, ri) {
+// Contesto del matching: prova principale oppure recupero.
+// FIX: nel recupero i click usavano S.qIndex/S.answers della PROVA (non del
+// recupero) → le coppie del Fast 1 restavano in S.answers e nel Fast 2
+// risultavano "già usate": abbinando l'ultima coppia se ne cancellava un'altra.
+function _matchCtx() {
+  const recView = document.getElementById('view-student-recovery');
+  const inRec = !!(recView && recView.classList.contains('active') &&
+                   document.querySelector('#r-question-area .match-item'));
+  if (inRec) {
+    const qi = S.recoveryIndex;
+    const q = (S.recoveryQuestions || [])[qi] || {};
+    if (!Array.isArray(S.recoveryAnswers)) S.recoveryAnswers = [];
+    if (!S['recMatchColors_' + qi]) S['recMatchColors_' + qi] = {};
+    return {
+      qi,
+      leftLen: (q.type === 'matching' ? (q.left || []) : (q.question?.left || [])).length,
+      getAns: () => S.recoveryAnswers[qi],
+      setAns: v => { S.recoveryAnswers[qi] = v; },
+      colors: S['recMatchColors_' + qi],
+      right: S['matchShuffle_' + qi] || S.shuffledRight || [],
+      after: () => { if (typeof _pushRecoveryProgress === 'function') _pushRecoveryProgress(qi); }
+    };
+  }
   const qi = S.qIndex;
-  const right = getMatchShuffle(qi);
-  let pairs = Array.isArray(S.answers[qi]) ? [...S.answers[qi]] : new Array(getLeftLen(qi)).fill(null);
-  const colors = getMatchColors(qi);
+  return {
+    qi,
+    leftLen: getLeftLen(qi),
+    getAns: () => S.answers[qi],
+    setAns: v => { S.answers[qi] = v; },
+    colors: getMatchColors(qi),
+    right: getMatchShuffle(qi),
+    after: () => { pushProgress(); updateNavButtons(); }
+  };
+}
+function _matchPairs(ctx) {
+  const cur = ctx.getAns();
+  const pairs = new Array(ctx.leftLen).fill(null);
+  if (Array.isArray(cur)) cur.forEach((v, k) => {
+    if (k >= pairs.length) return;
+    if (typeof v === 'number') pairs[k] = v;
+    else if (typeof v === 'string' && v.trim() !== '' && !isNaN(v)) pairs[k] = Number(v);
+  });
+  return pairs;
+}
+function _nextMatchColor(colors) {
+  const used = new Set(Object.values(colors));
+  return MATCH_PAIR_COLORS.find(c => !used.has(c)) || MATCH_PAIR_COLORS[0];
+}
+
+function applyMatchPair(li, di, ri) {
+  const ctx = _matchCtx();
+  const right = ctx.right;
+  const pairs = _matchPairs(ctx);
+  const colors = ctx.colors;
 
   // FIX #4b: de-match per INDICE ri (non per valore), ma solo quando l'indice
   // è già usato da un altro left. Se right ha duplicati (es. "IN","IN"), ri diversi
   // con stesso testo NON devono essere de-matchati l'uno con l'altro.
   const existingLi = pairs.findIndex(r => r === ri);
   if (existingLi >= 0 && existingLi !== li) {
-    _unmatchLi(existingLi, qi, pairs, colors, right);
+    _unmatchLi(existingLi, ctx.qi, pairs, colors, right);
   }
   // If this left item already has a pair, remove old right item color
   if (pairs[li] !== null && pairs[li] !== undefined) {
@@ -16705,23 +16754,21 @@ function applyMatchPair(li, di, ri) {
     delete colors[li];
   }
 
-  const color = getNextMatchColor(qi);
+  const color = _nextMatchColor(colors);
   colors[li] = color;
   pairs[li] = ri;
-  S.answers[qi] = pairs;
+  ctx.setAns(pairs);
 
   const leftEl = document.getElementById('left-' + li);
   const rightEl = document.getElementById('right-' + di);
   if (leftEl) { leftEl.classList.remove('selected'); MATCH_PAIR_COLORS.forEach(c => leftEl.classList.remove(c)); leftEl.classList.add('matched', color); leftEl.dataset.matchedRi = ri; }
-  if (rightEl) { MATCH_PAIR_COLORS.forEach(c => rightEl.classList.remove(c)); rightEl.classList.add('matched', color); }
+  if (rightEl) { rightEl.classList.remove('selected'); MATCH_PAIR_COLORS.forEach(c => rightEl.classList.remove(c)); rightEl.classList.add('matched', color); }
 
   S.matchLeftSel = null;
-  pushProgress();
-  updateNavButtons();
+  ctx.after();
 }
 
 function _unmatchLi(li, qi, pairs, colors, right) {
-  const color = colors[li];
   const leftEl = document.getElementById('left-' + li);
   if (leftEl) { leftEl.classList.remove('matched', 'selected'); MATCH_PAIR_COLORS.forEach(c => leftEl.classList.remove(c)); delete leftEl.dataset.matchedRi; }
   const ri = pairs[li];
@@ -16737,12 +16784,10 @@ function _unmatchLi(li, qi, pairs, colors, right) {
 }
 
 function unmatchLeft(li) {
-  const qi = S.qIndex;
-  const pairs = Array.isArray(S.answers[qi]) ? [...S.answers[qi]] : new Array(getLeftLen(qi)).fill(null);
-  const colors = getMatchColors(qi);
-  const right = getMatchShuffle(qi);
-  _unmatchLi(li, qi, pairs, colors, right);
-  S.answers[qi] = pairs;
+  const ctx = _matchCtx();
+  const pairs = _matchPairs(ctx);
+  _unmatchLi(li, ctx.qi, pairs, ctx.colors, ctx.right);
+  ctx.setAns(pairs);
 }
 
 function matchItemClick(side, di, ri) {
@@ -16750,7 +16795,7 @@ function matchItemClick(side, di, ri) {
     const li = di;
     const el = document.getElementById('left-' + li);
     if (el?.classList.contains('matched')) {
-      unmatchLeft(li); pushProgress(); updateNavButtons(); return;
+      unmatchLeft(li); _matchCtx().after(); return;
     }
     if (S.matchLeftSel === li) {
       el?.classList.remove('selected'); S.matchLeftSel = null; return;
@@ -16761,11 +16806,9 @@ function matchItemClick(side, di, ri) {
   } else {
     const el = document.getElementById('right-' + di);
     if (el?.classList.contains('matched')) {
-      const pairs = S.answers[S.qIndex];
-      if (Array.isArray(pairs)) {
-        const li = pairs.findIndex(r => r === ri);
-        if (li >= 0) { unmatchLeft(li); pushProgress(); updateNavButtons(); }
-      }
+      const ctx = _matchCtx();
+      const li = _matchPairs(ctx).findIndex(r => r === ri);
+      if (li >= 0) { unmatchLeft(li); ctx.after(); }
       return;
     }
     if (S.matchLeftSel !== null) applyMatchPair(S.matchLeftSel, di, ri);
@@ -17518,7 +17561,7 @@ async function restartAssignedActivity() {
     S._retryNext = null;
   }
   // Stato pulito (anche le cache di drag-drop, matching, riordino, categorie)
-  Object.keys(S).forEach(k => { if (/^(ddState_|matchShuffle_|matchColors_|roState_|reorderState_|catState_)/.test(k)) delete S[k]; });
+  Object.keys(S).forEach(k => { if (/^(ddState_|matchShuffle_|matchColors_|recMatchColors_|roState_|reorderState_|catState_)/.test(k)) delete S[k]; });
   S.qIndex = 0;
   S.studentScore = 0;
   S.answers = new Array(qs.length).fill(undefined);
@@ -17538,7 +17581,7 @@ async function restartAssignedActivity() {
 function restartPlanActivity() {
   document.getElementById('plan-retry-box')?.remove();
   // Stato pulito come per le assegnate (anche le cache di drag-drop, matching, riordino, categorie)
-  Object.keys(S).forEach(k => { if (/^(ddState_|matchShuffle_|matchColors_|roState_|reorderState_|catState_)/.test(k)) delete S[k]; });
+  Object.keys(S).forEach(k => { if (/^(ddState_|matchShuffle_|matchColors_|recMatchColors_|roState_|reorderState_|catState_)/.test(k)) delete S[k]; });
   S.skipped = [];
   S.questionStartTimes = [];
   S.questionEndTimes = [];
@@ -24348,6 +24391,9 @@ function renderRecoveryQuestion() {
       btn.onclick = () => pickRecoveryOption(oi);
     }
   });
+  // Colori del matching del recupero: separati dalla prova e ricostruiti
+  // a ogni render dalle risposte salvate (niente residui del Fast precedente).
+  S['recMatchColors_' + i] = {};
   // FIX: ripristina risposta per tutti i tipi
   const prevAns = S.recoveryAnswers[i];
   const sub = q.subtype || q.question?.type || '';
@@ -24363,11 +24409,10 @@ function renderRecoveryQuestion() {
     } else if (Array.isArray(prevAns) && (q.type==='matching'||
                (q.type==='listening'&&sub==='matching'))) {
       // FIX: ripristina lo stato visivo del matching nel recupero.
-      // Usa lo shuffle specifico del recupero (S['matchShuffle_'+i]) e i colori
-      // separati per indice recupero (S['matchColors_'+i]).
+      // Usa lo shuffle del recupero (S['matchShuffle_'+i]) e colori propri del
+      // recupero (S['recMatchColors_'+i], azzerati in alto a ogni render).
       const right = S['matchShuffle_' + i] || [];
-      if (!S['matchColors_' + i]) S['matchColors_' + i] = {};
-      const colors = S['matchColors_' + i];
+      const colors = S['recMatchColors_' + i];
       prevAns.forEach((ri, li) => {
         if (ri === undefined || ri === null) return;
         // Assegna colore se non già assegnato
