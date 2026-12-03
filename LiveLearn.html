@@ -7705,11 +7705,37 @@ function _tourQ(t, key, slot) {
   return i == null ? -1 : i;
 }
 
-function _tourBuild(keys, names, nQ, pairs) {
+// Rotazione dei preliminari: chi ha giocato il primo turno nei tornei recenti della
+// stessa classe passa il turno (peso più alto = più recente e più spesso). Ogni torneo
+// segna chi ha giocato il primo turno in sessions/<codice>/tourPrelim. Errore di rete:
+// pesi vuoti, sorteggio solo casuale.
+async function _tourPrelimWeights(classId, code) {
+  const w = {};
+  try {
+    const all = (await _fbGet(db.ref('livelearn/sessions').orderByChild('createdAt').limitToLast(80), 8000)).val() || {};
+    Object.entries(all)
+      .filter(([c, x]) => c !== code && x && x.tourPrelim && (!classId || x.classId === classId))
+      .sort((a, b) => (b[1].createdAt || 0) - (a[1].createdAt || 0))
+      .slice(0, 8)
+      .forEach(([, x], i) => Object.keys(x.tourPrelim).forEach(k => { w[k] = (w[k] || 0) + Math.pow(0.5, i); }));
+  } catch(e) { console.warn('[torneo] tornei precedenti non letti, sorteggio solo casuale:', e.message); }
+  return w;
+}
+
+function _tourBuild(keys, names, nQ, pairs, prelimW) {
   const nR = Math.max(1, Math.ceil(Math.log2(keys.length)));
   const byes = Math.pow(2, nR) - keys.length;
   const p = keys.slice();
   for (let i = p.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [p[i], p[j]] = [p[j], p[i]]; }
+  // Chi ha giocato i preliminari di recente va in testa (passa il turno); a pari peso
+  // resta l'ordine casuale (sort stabile)
+  if (byes && prelimW && Object.keys(prelimW).length) {
+    p.sort((a, b) => (prelimW[b] || 0) - (prelimW[a] || 0));
+    // poi si rimescolano i due gruppi, così le coppie dei preliminari restano a caso
+    [[0, byes], [byes, p.length]].forEach(([s, e]) => {
+      for (let i = e - 1; i > s; i--) { const j = s + Math.floor(Math.random() * (i - s + 1)); [p[i], p[j]] = [p[j], p[i]]; }
+    });
+  }
   // I primi `byes` passano il primo turno da soli, gli altri si sfidano a coppie;
   // le partite vengono poi alternate per non far incontrare subito chi ha passato il turno
   const solo = p.slice(0, byes).map(k => ({ a: k, b: '' }));
@@ -7951,7 +7977,8 @@ async function _tourBeforeNext() {
     if (!S.liveTourPairs && nQ < nR) { alert('🏆 Con ' + keys.length + ' alunni servono ' + nR + ' turni, cioè almeno ' + nR + ' domande: l\'attività ne ha ' + nQ + '.'); return true; }
     const names = {};
     keys.forEach(k => { names[k] = resp[k].name || k; });
-    const t = _tourBuild(keys, names, nQ, S.liveTourPairs);
+    const prelimW = await _tourPrelimWeights(S.liveClassId, S.liveCode);
+    const t = _tourBuild(keys, names, nQ, S.liveTourPairs, prelimW);
     if (!t) { alert('🏆 Con ' + keys.length + ' alunni servono ' + nR + ' turni, cioè ' + nR + ' livelli di domande: l\'attività ne ha meno.'); return true; }
     const plan = t.pq
       ? t.ranges.map(([s, e], r) => {
@@ -7963,6 +7990,11 @@ async function _tourBeforeNext() {
     if (!confirm('🏆 Torneo con ' + keys.length + ' alunni, ' + nR + ' turni:\n\n' + plan + '\n\nChi entra da adesso gioca fuori tabellone. Iniziare?')) return true;
     S._tour = t;
     await _tourSave();
+    // Chi gioca i preliminari (solo se qualcuno passa il turno): serve alla rotazione dei prossimi tornei
+    const prelim = {};
+    t.rounds[0].forEach(m => { if (m.a && m.b) { prelim[m.a] = 1; prelim[m.b] = 1; } });
+    if (t.rounds[0].some(m => !m.b) && Object.keys(prelim).length)
+      db.ref('livelearn/sessions/' + S.liveCode + '/tourPrelim').set(prelim).catch(e => console.warn('[torneo] preliminari non salvati:', e.message));
     _tourOpenBoard();
     // Con meno alunni i primi livelli si saltano: teacherNextQ parte dalla prima domanda del primo turno
     S.teacherCurrentQ = t.ranges[0][0] - 1;
