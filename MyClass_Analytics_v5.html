@@ -39232,9 +39232,10 @@ Il docente lo importa in MyClass con "📥 Importa da Claude": lì rivede, modif
     }
 
     // Scarta una bozza scritto senza inviarla
-    // ── "➕ Piano per un alunno": rimette in coda un singolo alunno ──────────
-    // Serve per esempio dopo aver scartato la sua bozza (lo scarto lo toglie anche dalla coda).
-    // Si sceglie classe, alunno, unit (dai suoi voti) e tipo; poi "⚡ Elabora selezionati".
+    // ── "➕ Piano per alunni": rimette in coda uno o più alunni (anche tutta la classe) ──
+    // Serve per esempio dopo aver eliminato le bozze (l'eliminazione li toglie anche dalla coda).
+    // Si sceglie classe, tipo e unit (dai voti nello storico), poi gli alunni da spuntare
+    // (uno, alcuni o tutti); poi "⚡ Elabora selezionati". Le valutazioni restano quelle dello storico.
     function ppAddStudentDialog() {
         document.getElementById('ppAddOverlay')?.remove();
         const esc = x => String(x ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -39244,72 +39245,130 @@ Il docente lo importa in MyClass con "📥 Importa da Claude": lì rivede, modif
         ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px;';
         ov.onclick = e => { if (e.target === ov) ov.remove(); };
         const sel = 'width:100%;padding:8px 10px;border-radius:8px;border:1px solid #c8d0e7;font-size:13px;font-family:inherit;margin-top:4px;';
-        ov.innerHTML = `<div style="background:#fff;border-radius:14px;max-width:440px;width:100%;padding:18px 20px;font-family:inherit;">
-            <div style="font-size:16px;font-weight:800;color:#4c1d95;margin-bottom:12px;">➕ Piano per un alunno</div>
+        ov.innerHTML = `<div style="background:#fff;border-radius:14px;max-width:480px;width:100%;max-height:92vh;display:flex;flex-direction:column;padding:18px 20px;font-family:inherit;">
+            <div style="font-size:16px;font-weight:800;color:#4c1d95;margin-bottom:12px;">➕ Piano per alunni</div>
             <label style="font-size:12px;font-weight:700;color:#555;">Classe<select id="ppAddClasse" style="${sel}">${classi.map((c, i) => `<option value="${i}">${esc(c.nome)}</option>`).join('')}</select></label>
-            <label style="font-size:12px;font-weight:700;color:#555;display:block;margin-top:10px;">Alunno<select id="ppAddStu" style="${sel}"></select></label>
-            <label style="font-size:12px;font-weight:700;color:#555;display:block;margin-top:10px;">Unit (dai suoi voti)<select id="ppAddUnit" style="${sel}"></select></label>
-            <label style="font-size:12px;font-weight:700;color:#555;display:block;margin-top:10px;">Tipo<select id="ppAddTipo" style="${sel}"><option value="scritto">📝 Scritto (recupero / consolidamento / approfondimento in base al voto)</option><option value="orale">🗣️ Recupero orale</option></select></label>
+            <label style="font-size:12px;font-weight:700;color:#555;display:block;margin-top:10px;">Tipo<select id="ppAddTipo" style="${sel}"><option value="scritto">📝 Scritto (recupero / consolidamento / approfondimento in base al voto; con l'interrogazione in calendario diventa il piano unico scritto + orale)</option><option value="orale">🗣️ Recupero orale</option></select></label>
+            <label style="font-size:12px;font-weight:700;color:#555;display:block;margin-top:10px;">Unit (dai voti nello storico)<select id="ppAddUnit" style="${sel}"></select></label>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-top:12px;">
+              <span style="font-size:12px;font-weight:700;color:#555;">Alunni</span>
+              <label style="font-size:12px;color:#4c1d95;font-weight:700;cursor:pointer;"><input type="checkbox" id="ppAddAll" style="vertical-align:middle;"> Seleziona tutti</label>
+            </div>
+            <div id="ppAddList" style="margin-top:4px;border:1px solid #e5e7eb;border-radius:8px;overflow:auto;min-height:80px;max-height:42vh;"></div>
             <div id="ppAddInfo" style="font-size:12px;color:#6b7280;margin-top:8px;"></div>
             <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px;">
               <button onclick="document.getElementById('ppAddOverlay')?.remove()" style="padding:7px 14px;border-radius:8px;border:1px solid #d1d5db;background:#fff;cursor:pointer;font-family:inherit;">Annulla</button>
-              <button onclick="ppAddStudentConfirm()" style="padding:7px 16px;border-radius:8px;border:none;background:#6c47ff;color:#fff;font-weight:700;cursor:pointer;font-family:inherit;">Metti in coda</button>
+              <button id="ppAddGo" onclick="ppAddStudentConfirm()" style="padding:7px 16px;border-radius:8px;border:none;background:#6c47ff;color:#fff;font-weight:700;cursor:pointer;font-family:inherit;">Metti in coda</button>
             </div>
           </div>`;
         document.body.appendChild(ov);
-        const elC = ov.querySelector('#ppAddClasse'), elS = ov.querySelector('#ppAddStu'), elU = ov.querySelector('#ppAddUnit'), elT = ov.querySelector('#ppAddTipo'), info = ov.querySelector('#ppAddInfo');
+        const elC = ov.querySelector('#ppAddClasse'), elU = ov.querySelector('#ppAddUnit'), elT = ov.querySelector('#ppAddTipo'),
+              elL = ov.querySelector('#ppAddList'), elAll = ov.querySelector('#ppAddAll'), info = ov.querySelector('#ppAddInfo'), go = ov.querySelector('#ppAddGo');
         const curCls = () => classi[Number(elC.value)];
-        const curStu = () => (curCls()?.studenti || [])[Number(elS.value)];
+        const studenti = () => [...(curCls()?.studenti || [])].map((st, i) => ({ st, i }))
+            .sort((a, b) => `${a.st.cognome} ${a.st.nome}`.localeCompare(`${b.st.cognome} ${b.st.nome}`, 'it'));
+        const boxes = () => [...elL.querySelectorAll('input[data-i]:not(:disabled)')];
+        const syncCount = () => {
+            const bx = boxes(), n = bx.filter(x => x.checked).length;
+            elAll.checked = bx.length > 0 && n === bx.length;
+            elAll.indeterminate = n > 0 && n < bx.length;
+            go.textContent = n > 1 ? `Metti in coda (${n})` : 'Metti in coda';
+        };
         const fillUnits = () => {
-            const stu = curStu(), tipo = elT.value;
-            const voti = [...((tipo === 'orale' ? stu?.orale : stu?.scritto) || [])].filter(g => g && (g.unit || g.titolo))
-                .sort((a, b) => new Date(b.data) - new Date(a.data));
-            const seen = new Set(), units = [];
-            voti.forEach(g => { const u = g.unit || g.titolo; if (!seen.has(u)) { seen.add(u); units.push({ u, voto: g.voto, data: g.data }); } });
-            elU.innerHTML = units.length ? units.map(x => `<option value="${esc(x.u)}">${esc(x.u)} · voto ${esc(x.voto)}${x.data ? ' · ' + new Date(x.data).toLocaleDateString('it-IT') : ''}</option>`).join('')
+            const tipo = elT.value;
+            // Unit dei voti di tutti gli alunni della classe, dalla più recente
+            const map = new Map();
+            (curCls()?.studenti || []).forEach(st => ((tipo === 'orale' ? st.orale : st.scritto) || []).forEach(g => {
+                const u = g && (g.unit || g.titolo);
+                if (!u) return;
+                const t = new Date(g.data || 0).getTime() || 0;
+                const x = map.get(u) || { u, n: new Set(), t: 0 };
+                x.n.add(st); x.t = Math.max(x.t, t);
+                map.set(u, x);
+            }));
+            const units = [...map.values()].sort((a, b) => b.t - a.t);
+            elU.innerHTML = units.length
+                ? units.map(x => `<option value="${esc(x.u)}">${esc(x.u)} · ${x.n.size} ${x.n.size === 1 ? 'alunno' : 'alunni'}${x.t ? ' · ' + new Date(x.t).toLocaleDateString('it-IT') : ''}</option>`).join('')
                 : '<option value="">— nessun voto ' + (tipo === 'orale' ? 'orale' : 'scritto') + ' —</option>';
-            const k = stu ? _mcToSafe(`${stu.cognome} ${stu.nome}`) : '';
-            const bozza = _ppDraftScritto.some(d => d.studentSafe === k && d.unit === elU.value);
-            const inviato = Object.values(_ppActiveScritto).some(a => a.studentSafe === k && a.unit === elU.value);
-            info.textContent = bozza ? 'C\'è già una sua bozza per questa unit: usa ↺ Rigenera sulla bozza.'
-                : inviato ? 'Ha già un piano inviato per questa unit: verrà saltato finché non lo rimuovi dal tab 📋 Attività inviate.' : '';
+            fillStu();
         };
         const fillStu = () => {
-            elS.innerHTML = [...(curCls()?.studenti || [])].map((st, i) => ({ st, i }))
-                .sort((a, b) => `${a.st.cognome} ${a.st.nome}`.localeCompare(`${b.st.cognome} ${b.st.nome}`, 'it'))
-                .map(({ st, i }) => `<option value="${i}">${esc(st.cognome)} ${esc(st.nome)}</option>`).join('');
-            fillUnits();
+            const tipo = elT.value, unit = elU.value;
+            const prima = new Set([...elL.querySelectorAll('input[data-i]:checked')].map(x => x.dataset.i));
+            let nBozza = 0, nInviato = 0;
+            elL.innerHTML = studenti().map(({ st, i }) => {
+                const g = unit ? _ppAddGradeFor(st, tipo, unit) : null;
+                const k = _mcToSafe(`${st.cognome} ${st.nome}`);
+                const bozza = !!g && _ppDraftScritto.some(d => d.studentSafe === k && _ppUnitEq(d.unit, unit));
+                const inviato = !!g && !bozza && Object.values(_ppActiveScritto).some(a => a.studentSafe === k && _ppUnitEq(a.unit, unit) && a.status !== 'expired');
+                if (bozza) nBozza++; if (inviato) nInviato++;
+                const nota = !g ? 'nessun voto per questa unit' : bozza ? 'ha già una bozza' : inviato ? 'ha già un piano inviato' : '';
+                return `<label style="display:flex;align-items:center;gap:8px;padding:5px 10px;border-bottom:1px solid #f3f4f6;font-size:13px;cursor:${g ? 'pointer' : 'default'};${g ? '' : 'opacity:.45;'}">
+                    <input type="checkbox" data-i="${i}" ${g ? '' : 'disabled'} ${g && prima.has(String(i)) ? 'checked' : ''}>
+                    <span style="flex:1;">${esc(st.cognome)} ${esc(st.nome)}</span>
+                    ${g ? `<span style="font-size:11px;font-weight:700;color:#4c1d95;">voto ${esc(g.voto)}</span>` : ''}
+                    ${nota ? `<span style="font-size:10.5px;color:${bozza || inviato ? '#b45309' : '#9ca3af'};">${nota}</span>` : ''}
+                  </label>`;
+            }).join('') || '<div style="padding:10px;font-size:12px;color:#9ca3af;">Nessun alunno</div>';
+            elL.querySelectorAll('input[data-i]').forEach(x => x.onchange = syncCount);
+            info.textContent = [
+                nBozza ? `${nBozza} con una bozza già presente per questa unit: verranno saltati (usa ↺ Rigenera sulla bozza, oppure eliminala).` : '',
+                nInviato ? `${nInviato} con un piano già inviato per questa unit: verranno saltati finché non lo rimuovi dal tab 📋 Attività inviate.` : ''
+            ].filter(Boolean).join(' ');
+            syncCount();
         };
-        elC.onchange = fillStu; elS.onchange = fillUnits; elT.onchange = fillUnits; elU.onchange = fillUnits;
-        fillStu();
+        elAll.onchange = () => { boxes().forEach(x => { x.checked = elAll.checked; }); syncCount(); };
+        elC.onchange = () => { elL.innerHTML = ''; fillUnits(); };
+        elT.onchange = fillUnits; elU.onchange = fillStu;
+        fillUnits();
+    }
+    // Voto (il più recente) dell'alunno per la unit scelta: prima il nome identico, poi la stessa unit scritta in altro modo
+    function _ppAddGradeFor(stu, tipo, unit) {
+        const voti = ((tipo === 'orale' ? stu?.orale : stu?.scritto) || []).filter(g => g && g.voto != null)
+            .sort((a, b) => new Date(b.data) - new Date(a.data));
+        return voti.find(g => g.unit === unit || g.titolo === unit)
+            || voti.find(g => _ppUnitEq(g.unit, unit) || _ppUnitEq(g.titolo, unit)) || null;
     }
     async function ppAddStudentConfirm() {
         const ov = document.getElementById('ppAddOverlay');
         if (!ov) return;
         const classi = (data.classi || []).filter(c => (c.studenti || []).length);
         const cls = classi[Number(ov.querySelector('#ppAddClasse').value)];
-        const stu = (cls?.studenti || [])[Number(ov.querySelector('#ppAddStu').value)];
         const unit = ov.querySelector('#ppAddUnit').value;
         const tipo = ov.querySelector('#ppAddTipo').value;
-        if (!cls || !stu || !unit) { alert('Scegli classe, alunno e una unit con un voto.'); return; }
-        const safe = _mcToSafe(`${stu.cognome} ${stu.nome}`);
-        try {
-            await _pianoCheckTrigger(stu, tipo, unit, cls.nome, false);   // force=false → va in coda
-        } catch(e) { alert('❌ Non riesco a metterlo in coda: ' + e.message); return; }
-        const item = _ppDeferredQueue.find(i => i.studentSafe === safe && i.tipo === tipo);
-        if (!item) { alert('❌ Nessun voto trovato per questa unit: non è stato messo in coda.'); return; }
-        delete item.ppStatus; delete item.ppReason;
-        _ppDeferredExcluded.delete(_ppDefKey(item));
-        _ppSyncAttesaUnico();
+        const scelti = [...ov.querySelectorAll('#ppAddList input[data-i]:checked')].map(x => (cls?.studenti || [])[Number(x.dataset.i)]).filter(Boolean);
+        if (!cls || !unit) { alert('Scegli la classe e una unit con dei voti.'); return; }
+        if (!scelti.length) { alert('Spunta almeno un alunno (oppure «Seleziona tutti»).'); return; }
+        const inCoda = [], attesa = [], unico = [], saltati = [];
+        for (const stu of scelti) {
+            const nome = `${stu.cognome} ${stu.nome}`;
+            const safe = _mcToSafe(nome);
+            const g = _ppAddGradeFor(stu, tipo, unit);
+            // La unit esatta dei SUOI voti: _pianoCheckTrigger senza corrispondenza esatta prenderebbe l'ultimo voto di un'altra unit
+            const uStu = g ? (g.unit && _ppUnitEq(g.unit, unit) ? g.unit : g.titolo && _ppUnitEq(g.titolo, unit) ? g.titolo : (g.unit || g.titolo)) : null;
+            if (!uStu) { saltati.push(`${nome}: nessun voto per questa unit`); continue; }
+            try {
+                await _pianoCheckTrigger(stu, tipo, uStu, cls.nome, false);   // force=false → va in coda
+            } catch(e) { saltati.push(`${nome}: ${e.message}`); continue; }
+            const item = _ppDeferredQueue.find(i => i.studentSafe === safe && i.tipo === tipo);
+            if (!item) { saltati.push(`${nome}: non messo in coda`); continue; }
+            delete item.ppStatus; delete item.ppReason;
+            _ppDeferredExcluded.delete(_ppDefKey(item));
+            _ppSyncAttesaUnico();
+            if (!_ppDeferredQueue.includes(item)) unico.push(nome);
+            else if (item.ppStatus === 'attesa') attesa.push(`${nome}: ${item.ppReason}`);
+            else inCoda.push(nome);
+        }
         _ppSavDeferred();
         ov.remove();
-        if (item.ppStatus === 'attesa' || !_ppDeferredQueue.includes(item)) {
-            ppSwitchTab(0);
-            alert(`⏸️ ${stu.cognome} ${stu.nome} (${unit}) è in coda, ma per ora non c'è niente da generare:\n${item.ppStatus === 'attesa' ? item.ppReason : 'il piano unico scritto + orale parte dalla voce dello scritto, già in coda'}.`);
-            return;
-        }
         ppSwitchTab(0);
-        alert(`✅ ${stu.cognome} ${stu.nome} (${unit}) è in coda.\n\nNel riquadro della coda premi "⚡ Elabora selezionati" (puoi lasciare spuntato solo lui) e scegli il generatore.`);
+        if (typeof renderPianoPersPanel === 'function') renderPianoPersPanel();
+        const righe = [];
+        if (inCoda.length) righe.push(`✅ In coda (${inCoda.length}): ${inCoda.join(', ')}.\n\nNel riquadro della coda premi "⚡ Elabora selezionati" e scegli il generatore.`);
+        if (unico.length) righe.push(`ℹ️ Già in coda con lo scritto (piano unico scritto + orale): ${unico.join(', ')}.`);
+        if (attesa.length) righe.push(`⏸️ In coda ma in attesa dell'altro voto:\n• ${attesa.join('\n• ')}`);
+        if (saltati.length) righe.push(`⏭️ Non messi in coda:\n• ${saltati.join('\n• ')}`);
+        alert(`${unit}\n\n` + righe.join('\n\n'));
     }
 
     function ppDiscardScritto(id) {
@@ -41360,7 +41419,7 @@ Lingua: inglese per domande ed esempi, italiano SOLO per le istruzioni ("Scegli"
                   <button onclick="ppOpenReview()" title="Tutte le bozze a schermo intero, come in LiveLearn: esercizi completi, soluzioni in verde e possibili errori segnalati" style="width:100%;margin:2px 0 10px;padding:11px;border-radius:10px;border:none;background:#6c47ff;color:#fff;font-size:14px;font-weight:800;cursor:pointer;font-family:inherit;">🔍 Rivedi le bozze a schermo intero (${_drafts.length})</button>${draftCards}</div>`;
             }
             const claudeBar = vista === 'orale' ? '' : `<div style="display:flex;justify-content:flex-end;margin-bottom:8px;">
-                <button onclick="ppAddStudentDialog()" title="Rimetti in coda un alunno (es. dopo aver scartato la sua bozza) e generane il piano" style="font-size:12px;padding:6px 14px;border-radius:8px;border:1.5px solid #6c47ff;background:#fff;color:#6c47ff;cursor:pointer;font-weight:700;font-family:inherit;">➕ Piano per un alunno</button>
+                <button onclick="ppAddStudentDialog()" title="Rimetti in coda uno o più alunni, anche tutta la classe (es. dopo aver eliminato le bozze), usando i voti già nello storico" style="font-size:12px;padding:6px 14px;border-radius:8px;border:1.5px solid #6c47ff;background:#fff;color:#6c47ff;cursor:pointer;font-weight:700;font-family:inherit;">➕ Piano per alunni</button>
               </div>` + _ppClaudeBarHtml();
             // Banner coda differita (attività in attesa di un giorno libero da verifiche)
             let deferredBanner = '';
