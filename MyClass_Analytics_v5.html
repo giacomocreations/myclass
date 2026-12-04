@@ -41786,7 +41786,10 @@ Lingua: inglese per domande ed esempi, italiano SOLO per le istruzioni ("Scegli"
             if (!/^\d{4}-\d{2}-\d{2}$/.test(dr) || dr < limite) return;
             const ora = k.slice(11);
             const cand = piano.filter(p => p && p.data === dr && (!ora || !p.ora || String(p.ora) === ora));
-            const valida = cand.some(p => p.stato === 'svolta' && p.bozza !== true);
+            // una lezione svolta non si rimette in bozza (rendiDaValidare lo
+            // impedisce): un bozza:true rimasto su una svolta è un residuo e
+            // non deve togliere la lezione agli alunni
+            const valida = cand.some(p => p.stato === 'svolta');
             if (valida) return;
             if (!cand.length && dr < oggi) return;   // slot vuoto nel passato: non si sa, si lascia
             upd[k] = null; svolteTolte.push(k);
@@ -41867,6 +41870,13 @@ Lingua: inglese per domande ed esempi, italiano SOLO per le istruzioni ("Scegli"
       console.log('[AutoPublish] 📡 Pubblicazione automatica:', data_iso);
     }
 
+    // Lezione svolta, o finita per orario: la validazione non serve più
+    function _lzConclusaPerPubblica(classe, lz) {
+      if (!lz) return false;
+      if (lz.stato === 'svolta') return true;
+      try { return typeof lezioneConclusa === 'function' && lezioneConclusa(classe, lz); } catch (e) { return false; }
+    }
+
     async function publishLessonToStudentApp(data_iso, classIdx, opts) {
       opts = opts || {};
       const idx = (classIdx == null ? currentClass : classIdx);
@@ -41888,6 +41898,14 @@ Lingua: inglese per domande ed esempi, italiano SOLO per le istruzioni ("Scegli"
         .find(p => (p.data + (p.ora ? '_' + p.ora : '')) === data_iso || (!p.ora && p.data === isoDate));
 
       if (!activity) { if (!opts.silent) alert('Lezione non trovata.'); return 'errore'; }
+      // Lezione già svolta/conclusa con la bozza rimasta attaccata: la scheda
+      // la mostra validata e non offre più "✓ Valida", quindi il flag è un
+      // residuo — si toglie (come validaBozza) e si pubblica.
+      if (activity.bozza === true && _lzConclusaPerPubblica(classe, activity)) {
+        delete activity.bozza; delete activity.bozzaDal; delete activity.verificaVisibileStudent;
+        if (!activity.validataAt) activity.validataAt = new Date().toISOString();
+        try { saveData(); } catch (e) {}
+      }
       // Lezione non validata (in bozza): agli alunni non va
       if (activity.bozza === true) {
         if (!opts.silent) alert('La lezione è ancora in bozza (non validata): validala prima di pubblicarla sulla StudentApp.');
