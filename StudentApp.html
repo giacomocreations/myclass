@@ -3088,7 +3088,14 @@ function _fbVotoMatch(fb){
   let cand = [
     ...(tipo!=='s' ? (mc.votiOrale||[]) : []),
     ...(tipo!=='o' ? (mc.votiScritto||[]) : [])
-  ].filter(v => v && v.voto!=null && v.voto!=='' && String(v.data||'').slice(0,10)===d);
+  ].filter(v => v && v.voto!=null && v.voto!=='');
+  // Feedback legato alla prova (sessionCode): il voto di quella prova, sicuro
+  if(fb.sessionCode){
+    const sc = String(fb.sessionCode);
+    const c = cand.filter(v => v.sessionCode && String(v.sessionCode)===sc);
+    if(c.length) return c[c.length-1];
+  }
+  cand = cand.filter(v => String(v.data||'').slice(0,10)===d);
   if(cand.length>1){
     const dial = /dialog/.test(t);
     const c = cand.filter(v => /dialog/i.test(v.titolo||'') === dial);
@@ -3098,6 +3105,9 @@ function _fbVotoMatch(fb){
     const c = cand.filter(v => v.unit && t.includes(String(v.unit).toLowerCase()));
     if(c.length) cand = c;
   }
+  // Stesso voto ripetuto (prova approvata due volte, o salvata due volte):
+  // non c'è dubbio su cosa mostrare
+  if(cand.length>1 && cand.every(v => String(v.voto)===String(cand[0].voto))) return cand[0];
   return cand.length===1 ? cand[0] : null;
 }
 

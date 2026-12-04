@@ -7349,7 +7349,10 @@ LUNGHEZZA: Massimo 280 parole totali. Conciso e diretto.`;
         function _votiPerStudentApp(grades) {
             return _effectiveGrades(grades || [], true).map(g => ({
                 data: g.data || '', voto: g.voto, titolo: g.titolo || '', unit: g.unit || '',
-                ...(g.recupero ? { recupero: true } : {})
+                ...(g.recupero ? { recupero: true } : {}),
+                // la prova LiveLearn da cui viene il voto: StudentApp lega così
+                // il feedback della verifica al suo voto, senza indovinare dalla data
+                ...(g.sessionCode ? { sessionCode: String(g.sessionCode) } : {})
             }));
         }
 
@@ -31693,7 +31696,10 @@ Il docente lo importa in MyClass con "📥 Importa da Claude" (pannello Agente):
                     await db.ref(`${_agB}/feedback`).push({
                         title: `Verifica scritta ${task.unit||''}`.trim(),
                         text: task.studentClassroom[r.nome],
-                        date: task.sessionDate, ts: Date.now(), source: 'agent'
+                        date: task.sessionDate, ts: Date.now(), source: 'agent',
+                        // niente voto fisso (StudentApp segue le correzioni fatte in
+                        // MyClass): il voto si ritrova dalla prova, non dalla sola data
+                        ...(task.sessionCode ? { sessionCode: String(task.sessionCode) } : {})
                     });
                     fbPushed++;
                 } catch(e) { console.warn('[Agente] Firebase push:', e.message); }
