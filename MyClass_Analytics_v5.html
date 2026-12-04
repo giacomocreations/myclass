@@ -41786,10 +41786,15 @@ Lingua: inglese per domande ed esempi, italiano SOLO per le istruzioni ("Scegli"
             if (!/^\d{4}-\d{2}-\d{2}$/.test(dr) || dr < limite) return;
             const ora = k.slice(11);
             const cand = piano.filter(p => p && p.data === dr && (!ora || !p.ora || String(p.ora) === ora));
-            // una lezione svolta non si rimette in bozza (rendiDaValidare lo
-            // impedisce): un bozza:true rimasto su una svolta è un residuo e
-            // non deve togliere la lezione agli alunni
-            const valida = cand.some(p => p.stato === 'svolta');
+            // Resta agli alunni se in MyClass è: svolta (un bozza:true rimasto
+            // su una svolta è un residuo: rendiDaValidare non la rimette in
+            // bozza), oppure pubblicata a mano col "📡 Pubblica" prima di
+            // segnarla svolta, oppure già finita per orario. Prima si toglieva
+            // ogni lezione non ancora "svolta": pubblicata, compariva sulla
+            // StudentApp e spariva un attimo dopo.
+            if (_pubAppena[classId + '/' + k] && Date.now() - _pubAppena[classId + '/' + k] < 120000) return;
+            const valida = cand.some(p => p.stato === 'svolta' ||
+              (p.bozza !== true && (p.pubblicataAt || _lzConclusaPerPubblica(classe, p))));
             if (valida) return;
             if (!cand.length && dr < oggi) return;   // slot vuoto nel passato: non si sa, si lascia
             upd[k] = null; svolteTolte.push(k);
@@ -41870,6 +41875,9 @@ Lingua: inglese per domande ed esempi, italiano SOLO per le istruzioni ("Scegli"
       console.log('[AutoPublish] 📡 Pubblicazione automatica:', data_iso);
     }
 
+    // Lezioni appena scritte dal "📡 Pubblica" (classId/chiave → ms): la
+    // sincronizzazione non le tocca mentre la pubblicazione è in corso
+    var _pubAppena = {};   // var: la sincronizzazione (definita sopra) la legge senza TDZ
     // Lezione svolta, o finita per orario: la validazione non serve più
     function _lzConclusaPerPubblica(classe, lz) {
       if (!lz) return false;
@@ -41973,6 +41981,7 @@ Lingua: inglese per domande ed esempi, italiano SOLO per le istruzioni ("Scegli"
       console.log('[Pubblica] classId:', classId, '| path:', path);
 
       try {
+        _pubAppena[classId + '/' + lessonKey] = Date.now();
         await db.ref(path).set(payload);
         console.log('[Pubblica] ✅ Scritto su Firebase:', path);
         await _cleanupLegacyLessonKey(db, classId, isoDate, lessonKey, payload.titolo);
