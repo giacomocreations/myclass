@@ -463,6 +463,20 @@ input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--primary); 
 #ll-zoom .lz-lbl { font-size:12px; font-weight:600; opacity:.75; width:46px; padding:6px 0; text-align:center; font-variant-numeric:tabular-nums; }
 html.ll-zoom-off #ll-zoom { display:none; }
 @media print { #ll-zoom { display:none !important; } }
+/* Soluzioni in sequenza dopo la consegna: finché non sono finite si vedono solo
+   il punteggio in alto e la soluzione corrente */
+#sol-walk { display:none; }
+#view-student-done.sol-walk-on #sol-walk { display:block; }
+#view-student-done.sol-walk-on .student-content > :not(.done-head):not(#sol-walk) { display:none !important; }
+#sol-walk .sw-top { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:8px; font-size:13px; font-weight:800; color:var(--muted); }
+#sol-walk .sw-sec { padding:4px 12px; border-radius:20px; font-size:12px; font-weight:800; }
+#sol-walk .sw-sec.err { background:var(--danger-light); color:var(--danger); }
+#sol-walk .sw-sec.ok { background:var(--success-light); color:var(--success); }
+#sol-walk .sw-sec.oth { background:var(--surface2); color:var(--muted); }
+#sol-walk .sw-bar { height:6px; background:var(--border); border-radius:4px; overflow:hidden; margin-bottom:14px; }
+#sol-walk .sw-bar > div { height:100%; background:var(--primary); transition:width .25s; }
+#sol-walk .sw-card { background:white; border:2px solid var(--border); border-radius:14px; padding:16px; box-shadow:var(--shadow); }
+#sol-walk .sw-nav { display:flex; gap:10px; justify-content:space-between; margin-top:16px; }
 .progress-bar { height: 10px; background: var(--primary-light); border-radius: 10px; margin-bottom: 20px; overflow: hidden; }
 .progress-fill { height: 100%; background: linear-gradient(90deg, var(--primary), #a78bfa); border-radius: 10px; transition: width 0.4s ease; }
 .question-card { background: white; border-radius: 20px; border: 2.5px solid var(--border); padding: 32px; box-shadow: var(--shadow-md); animation: slideUp 0.25s ease; }
@@ -1467,7 +1481,7 @@ const CONFIG = {
 <div id="view-student-done" class="view">
   <div class="topbar"><div class="logo"><div class="logo-dot"></div> LiveLearn</div></div>
   <div class="student-content" style="max-width:680px;">
-    <div style="text-align:center; margin-bottom:28px;">
+    <div class="done-head" style="text-align:center; margin-bottom:28px;">
       <div class="score-ring" id="done-score-ring">
         <span id="done-pct" style="font-size:26px;font-weight:800;color:#16a37f;">—</span>
         <span style="font-size:11px;color:#888;">corrette</span>
@@ -1475,6 +1489,10 @@ const CONFIG = {
       <h1 style="font-size:22px;font-weight:700;" id="done-title">Consegnato!</h1>
       <p class="text-muted mt-8" id="done-subtitle"></p>
     </div>
+    <!-- Soluzioni una dopo l'altra (prima gli errori, poi le giuste): appena
+         consegnato l'alunno le scorre tutte, poi arriva alla schermata con
+         l'analisi AI e l'elenco delle domande (vedi _solWalkStart). -->
+    <div id="sol-walk"></div>
     <div id="student-results-breakdown"></div>
     <!-- ── Analisi AI personalizzata — layout student-friendly ──
          Sezioni card colorate: risultato, punti di forza, da migliorare,
@@ -15088,6 +15106,7 @@ async function submitAnswers(auto) {
       noMicCanon: _noMicIdx.map(i => (Array.isArray(S.qOrigMap) && S.qOrigMap[i] !== undefined) ? S.qOrigMap[i] : i)
     }, () => _writeStudentHistory(finalScore, aiScores, questionTimes, submittedAt));
   }
+  _solWalkArm();
   showStudentDone();
 }
 
@@ -17452,6 +17471,8 @@ async function showStudentDone() {
       '</div>';
   }).join('');
 
+  _solWalkStart(questions, answers);
+
   const apiKey = localStorage.getItem('gemini_api_key');
   // canDoAnotherAttempt: l'alunno sta per fare subito un recupero se il
   // punteggio è < 60%, siamo in modalità test e ha ancora tentativi disponibili.
@@ -17506,6 +17527,94 @@ async function showStudentDone() {
   if (!S.aiAnalysisDone) runAIAnalysis(apiKey, questions, answers, pct, mode, false, _canDoNext);
   // Show recovery option if < 60%
   if (pct !== null && pct < 60 && mode === 'test') showRecoveryOption(pct, questions, answers);
+}
+
+// ── Soluzioni in sequenza dopo la consegna ───────────────────────────────
+// Appena consegnato, l'alunno vede le soluzioni una alla volta, in dettaglio
+// (stesso riquadro del 🔍): prima gli errori (sbagliate, poi parziali), poi le
+// giuste, infine quelle ancora da valutare. Il punteggio in alto si vede
+// subito; analisi AI ed elenco delle domande arrivano solo alla fine.
+// Lo stato resta sul dispositivo: se ricarica la pagina riprende da lì.
+function _solWalkKey() { return 'll_solwalk_' + (S.sessionCode || '') + '_' + (S.safeName || ''); }
+function _solWalkArm() {
+  S._solWalk = { idx: 0, order: null };
+  try { localStorage.setItem(_solWalkKey(), '0'); } catch(e) {}
+}
+function _solWalkStart(questions, answers) {
+  const view = document.getElementById('view-student-done');
+  if (!view) return;
+  if (!S._solWalk) {
+    let saved = null;
+    try { saved = localStorage.getItem(_solWalkKey()); } catch(e) {}
+    if (saved == null || !S.sessionCode) { view.classList.remove('sol-walk-on'); return; }
+    S._solWalk = { idx: Math.max(0, parseInt(saved, 10) || 0), order: null };
+  }
+  const w = S._solWalk;
+  if (!w.order) {
+    const man = S.manualScores || {}, ai = S.aiScores || {};
+    const groups = { wrong: [], part: [], ok: [], oth: [] };
+    questions.forEach((q, i) => {
+      if (_qIsPoll(q)) return;
+      const pts = _qPts(q);
+      const ov = man[i] != null ? Number(man[i]) : ai[i] != null ? Number(ai[i]) : null;
+      if (ov != null) { (ov >= pts ? groups.ok : ov > 0 ? groups.part : groups.wrong).push(i); return; }
+      const r = evaluateAnswer(q, answers[i]);
+      if (!r.scorable) groups.oth.push(i);
+      else if (r.correct) groups.ok.push(i);
+      else if (r.partial && typeof r.earnedPoints === 'number' && r.earnedPoints > 0) groups.part.push(i);
+      else groups.wrong.push(i);
+    });
+    w.order = [].concat(
+      groups.wrong.map(i => ({ i, sec: 'err' })), groups.part.map(i => ({ i, sec: 'err' })),
+      groups.ok.map(i => ({ i, sec: 'ok' })), groups.oth.map(i => ({ i, sec: 'oth' })));
+    w.idx = Math.min(w.idx, Math.max(0, w.order.length - 1));
+  }
+  if (!w.order.length) { _solWalkEnd(); return; }
+  view.classList.add('sol-walk-on');
+  _solWalkRender();
+}
+function _solWalkRender() {
+  const w = S._solWalk, box = document.getElementById('sol-walk');
+  if (!w || !w.order || !box) return;
+  const qs = S.activity?.questions || [], ans = S.answers || [];
+  const n = w.order.length, step = w.order[w.idx], i = step.i;
+  const nErr = w.order.filter(s => s.sec === 'err').length;
+  const nOk = w.order.filter(s => s.sec === 'ok').length;
+  const secLbl = step.sec === 'err'
+    ? '❌ Errori · ' + (w.idx + 1) + ' di ' + nErr
+    : step.sec === 'ok'
+    ? '✅ Risposte giuste · ' + (w.idx - nErr + 1) + ' di ' + nOk
+    : '📝 Da valutare';
+  const last = w.idx === n - 1;
+  box.innerHTML =
+    '<div class="sw-top"><span>📖 Rivedi le soluzioni · ' + (w.idx + 1) + '/' + n + '</span>' +
+      '<span class="sw-sec ' + step.sec + '">' + secLbl + '</span></div>' +
+    '<div class="sw-bar"><div style="width:' + Math.round((w.idx + 1) / n * 100) + '%"></div></div>' +
+    '<div class="sw-card">' + _qdRenderDetail(qs[i], i, ans[i], {
+      aiScore: (S.aiScores || {})[i], manualScore: (S.manualScores || {})[i], aiFeedback: (S.aiFeedbacks || {})[i]
+    }) + '</div>' +
+    '<div class="sw-nav">' +
+      (w.idx > 0 ? '<button class="btn" onclick="_solWalkNav(-1)">← Indietro</button>' : '<span></span>') +
+      (last
+        ? '<button class="btn btn-primary" onclick="_solWalkEnd()">Vai all\'analisi →</button>'
+        : '<button class="btn btn-primary" onclick="_solWalkNav(1)">Avanti →</button>') +
+    '</div>';
+}
+function _solWalkNav(d) {
+  const w = S._solWalk;
+  if (!w || !w.order) return;
+  w.idx = Math.max(0, Math.min(w.order.length - 1, w.idx + d));
+  try { localStorage.setItem(_solWalkKey(), String(w.idx)); } catch(e) {}
+  _solWalkRender();
+  window.scrollTo(0, 0);
+}
+function _solWalkEnd() {
+  S._solWalk = null;
+  try { localStorage.removeItem(_solWalkKey()); } catch(e) {}
+  document.getElementById('view-student-done')?.classList.remove('sol-walk-on');
+  const box = document.getElementById('sol-walk');
+  if (box) box.innerHTML = '';
+  window.scrollTo(0, 0);
 }
 
 // ── Piano Personalizzato: pulsante "Riprova" (riprova illimitata, no AI) ──
