@@ -1670,7 +1670,9 @@ const CNT = [
   { k: 'it', l: 'parole in italiano', t: 'ricorre all\'italiano' },
 ];
 const PRON = ['engineer', 'electrician', 'plumber', 'mechanic', 'journalist', 'hairdresser', 'dentist', 'waitress', 'police officer', 'software developer', 'university', 'hospital', 'restaurant', 'going to', 'weekend', 'work', 'design', 'clothes'];
-const ckNew = () => ({ items: {}, cnt: { gt: 0, ar: 0, gq: 0, it: 0 }, pr: {} });
+// items[k]: 0 — · 1 ✓ · 2 ✗ lessico · 3 ✗ forma · 4 ✗ lessico + forma  |  ip[k]: voce pronunciata male  |  pr[parola]: parole pronunciate male (×n)
+const CK_LBL = ['—', '✓', '✗ lessico', '✗ forma', '✗ lessico + forma'], CK_CLS = ['n', 'ok', 'no', 'bad', 'no'];
+const ckNew = () => ({ items: {}, ip: {}, cnt: { gt: 0, ar: 0, gq: 0, it: 0 }, pr: {} });
 let ck = ckNew();
 
 // ── griglia /16 (la stessa di attivita/griglia_myclass_guess_who_jobs.json) ──
@@ -1718,14 +1720,15 @@ function storeGrades(g) { try { localStorage.setItem(GKEY, JSON.stringify(g)); }
 function hints() {
   const c = state.oral.c; if (!c) return {};
   const items = oralItems(c), v = k => ck.items[k] || 0;
-  const p1 = items.filter(x => x.g === 1 && !x.f && v(x.k) === 1).length;
-  const p2 = ['p2job', 'p2what', 'p2need'].filter(k => v(k) === 1).length;
-  const lbad = items.filter(x => !x.f && v(x.k) === 2).length + ck.cnt.it;
-  const fbad = items.filter(x => x.f && v(x.k) === 2).length;
-  const pe = Object.values(ck.pr).reduce((s, n) => s + n, 0);
-  const touched = items.some(x => v(x.k)) || ck.cnt.gt || ck.cnt.ar || ck.cnt.gq || ck.cnt.it || pe;
+  const said = x => v(x.k) === 1 || v(x.k) === 3;   // l'ha detta con la parola giusta (anche se la forma è sbagliata)
+  const p1 = items.filter(x => x.g === 1 && !x.f && said(x)).length;
+  const p2 = ['p2job', 'p2what', 'p2need'].filter(k => said({ k })).length;
+  const lbad = items.filter(x => v(x.k) === 2 || v(x.k) === 4).length + ck.cnt.it;   // errori di lessico
+  const fbad = items.filter(x => v(x.k) === 3 || v(x.k) === 4).length;               // errori di forma grammaticale
+  const pe = Object.values(ck.pr).reduce((s, n) => s + n, 0) + items.filter(x => ck.ip[x.k]).length;
+  const touched = items.some(x => v(x.k) || ck.ip[x.k]) || ck.cnt.gt || ck.cnt.ar || ck.cnt.gq || ck.cnt.it || pe;
   if (!touched) return {};
-  const negOk = v('p1neg') === 1 || v('p2neg') === 1, qOk = v('q1') === 1 || v('q2') === 1, plan = v('p2plan') === 1;
+  const negOk = said({ k: 'p1neg' }) || said({ k: 'p2neg' }), qOk = said({ k: 'q1' }) || said({ k: 'q2' }), plan = said({ k: 'p2plan' });
   const h = {};
   const gq = ck.cnt.gq;
   h[0] = gq === 0 ? 4 : gq === 1 ? 3 : gq <= 3 ? 2 : 1;
@@ -1742,19 +1745,22 @@ function composeNote() {
   const O = state.oral, c = O.c; if (!c) return '';
   const items = oralItems(c), lb = x => x.s || x.l, jb = jobGuess();
   const parts = [];
+  const ST = (it, n) => it.filter(x => ck.items[x.k] === n).map(lb);
   [1, 2, 3].forEach(g => {
-    const it = items.filter(x => x.g === g), okL = it.filter(x => ck.items[x.k] === 1).map(lb), badL = it.filter(x => ck.items[x.k] === 2).map(lb);
-    if (!okL.length && !badL.length && !(g === 2 && jb)) return;
+    const it = items.filter(x => x.g === g), okL = ST(it, 1), lexL = ST(it, 2), formL = ST(it, 3), bothL = ST(it, 4);
+    if (!okL.length && !lexL.length && !formL.length && !bothL.length && !(g === 2 && jb)) return;
     const head = g === 1 ? `Parte 1 (${c.name}, ${jobWord(c)})` : g === 2 ? `Parte 2${jb ? ' (' + jb + ')' : ''}` : 'Parte 3';
     const seg = [];
     if (okL.length) seg.push(`detto bene: ${okL.join(', ')}`);
-    if (badL.length) seg.push(`${g === 1 || g === 2 ? 'sbagliato' : 'forma sbagliata'}: ${badL.join(', ')}`);
+    if (lexL.length) seg.push(`lessico ✗: ${lexL.join(', ')}`);
+    if (formL.length) seg.push(`forma ✗: ${formL.join(', ')}`);
+    if (bothL.length) seg.push(`lessico + forma ✗: ${bothL.join(', ')}`);
     const miss = it.filter(x => !x.x && !ck.items[x.k]).map(lb);
     if (miss.length) seg.push(`non detto: ${miss.join(', ')}`);
     parts.push(`${head} — ${seg.join('; ')}`);
   });
   CNT.forEach(x => { if (ck.cnt[x.k]) parts.push(`${cap1(x.l)}: ${ck.cnt[x.k]}`); });
-  const prs = Object.keys(ck.pr).filter(k => ck.pr[k]).map(k => ck.pr[k] > 1 ? `${k} ×${ck.pr[k]}` : k);
+  const prs = Object.keys(ck.pr).filter(k => ck.pr[k]).map(k => ck.pr[k] > 1 ? `${k} ×${ck.pr[k]}` : k).concat(items.filter(x => ck.ip[x.k]).map(x => `${lb(x)} (nella frase)`));
   if (prs.length) parts.push(`Pronuncia: ${prs.join(', ')}`);
   if (parts.length && O.help) parts.push('Con aiuti alla LIM');
   const imp = twOpen() ? tw('t-note').value.trim() : '';
@@ -1797,6 +1803,8 @@ button.on{outline:2px solid #ffd166}button.used{opacity:.4}button:disabled{opaci
 .oq{display:flex;gap:8px;align-items:flex-start;margin:4px 0}.oq button{flex:none;font-size:12.5px;padding:5px 9px;text-align:left}.oq .a{color:#7cf0b0;font-size:13px;padding-top:5px}
 .ck{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:5px}.ck .gh{grid-column:1/-1;font-size:11px;font-weight:700;color:#ffd166;text-transform:uppercase;letter-spacing:.08em;margin-top:6px}.ck .gh:first-child{margin-top:0}
 .cy{padding:6px 9px;font-size:13px;border-radius:8px;text-align:left}
+.pi{display:flex;gap:3px}.pi .cy:first-child{flex:1;min-width:0}.cy.pr{flex:none;padding:6px 7px}.cy.bad{background:rgba(255,181,71,.22);color:#ffd166;border-color:transparent}
+.nadd{display:flex;gap:4px;margin-top:6px}.nadd input{flex:1;min-width:0}.nadd button{padding:4px 11px;font-size:16px;line-height:1}
 .cy.ok{background:rgba(47,191,113,.28);color:#7cf0b0;border-color:transparent}.cy.no{background:rgba(239,68,68,.22);color:#ff9a9a;border-color:transparent}.cy.n{opacity:.75}
 .cnts{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 .cnt{display:inline-flex;align-items:center;gap:5px;background:#161e2e;border:1px solid rgba(255,255,255,.1);border-radius:9px;padding:3px 4px 3px 9px;font-size:12.5px}
@@ -1845,10 +1853,11 @@ table.sv{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:8px}tab
   <h2>❓ Domande extra <span style="text-transform:none;letter-spacing:0;font-weight:500">(clic = la domanda va alla LIM)</span></h2><div id="t-oqs"></div>
   <h2>🧑 Lavoro scelto dall'alunno <span style="text-transform:none;letter-spacing:0;font-weight:500">(Parte 2)</span></h2>
   <input id="t-job" placeholder="es. nurse, football player…" autocomplete="off">
-  <h2>✅ Cosa dice <span style="text-transform:none;letter-spacing:0;font-weight:500">(clic: — → ✓ giusto → ✗ parola o forma sbagliata)</span></h2>
+  <h2>✅ Cosa dice <span style="text-transform:none;letter-spacing:0;font-weight:500">(clic: — → ✓ giusto → ✗ lessico → ✗ forma → ✗ entrambi · 🔊 = pronunciata male)</span></h2>
   <div class="ck" id="t-ck"></div>
   <div class="cnts" id="t-cnt"></div>
-  <h2>🔊 Pronuncia <span style="text-transform:none;letter-spacing:0;font-weight:500">(un clic = sbagliata, di nuovo = ×2, poi si toglie)</span></h2><div class="chips" id="t-pr"></div>
+  <h2>🔊 Pronuncia <span style="text-transform:none;letter-spacing:0;font-weight:500">(un clic = annotata, di nuovo = ×2, poi si toglie · anche 🔊 accanto a ogni frase)</span></h2><div class="chips" id="t-pr"></div>
+  <div class="nadd"><input id="t-inpr" placeholder="🔊 Altre parole pronunciate male (separate da virgola)" autocomplete="off"><button data-act="nadd" title="Aggiungi (anche più di una, separate da virgola)">+</button></div>
   <h2>📝 Impressioni</h2><textarea id="t-note" rows="2" placeholder="Impressioni, note generali sull'alunno…" autocomplete="off"></textarea>
   <h2>Valutazione · /16</h2>
   <div class="fields"><input id="t-name" placeholder="Nome dello studente" autocomplete="off"><input id="t-class" placeholder="Classe (es. 2C)" autocomplete="off"></div>
@@ -1875,6 +1884,7 @@ function openTeacherWin() {
   const d = teacherWin.document; d.open(); d.write(TEACHER_HTML); d.close();
   if (window.DrillZoom) DrillZoom.attach(d);
   d.addEventListener('click', onTeacherClick);
+  d.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 't-inpr') { e.preventDefault(); addPronWords(); } });
   d.addEventListener('focusin', e => { if (e.target.id === 't-name') nameFocus = e.target.value.trim(); });
   d.addEventListener('change', e => {
     const id = e.target.id;
@@ -1963,12 +1973,15 @@ function renderTWOral() {
   tw('t-oqs').innerHTML = part === 3 ? '<div class="empty">Qui le domande le fanno gli alunni (1–2): segna sotto se la forma è giusta o sbagliata e rispondi tu.</div>'
     : Q.map((x, i) => `<div class="oq"><button data-act="oq" data-i="${i}" class="${O.q && O.q.i === i ? 'on' : ''}">${esc(x.q)}</button><span class="a">${esc(x.a)}</span></div>`).join('');
   const items = oralItems(c);
-  const cy = (v, lbl, act, data, f) => `<button class="cy ${v === 1 ? 'ok' : v === 2 ? 'no' : 'n'}" data-act="${act}" ${data}>${v === 1 ? '✓ ' : v === 2 ? '✗ ' : '— '}${esc(lbl)}${v === 2 && f ? ' — forma sbagliata' : ''}</button>`;
   let h = '', g = 0;
-  items.forEach(x => { if (x.g !== g) { g = x.g; h += `<div class="gh">${OG[g]}</div>`; } h += cy(ck.items[x.k] || 0, x.l, 'ck', `data-k="${x.k}"`, x.f); });
+  items.forEach(x => {
+    if (x.g !== g) { g = x.g; h += `<div class="gh">${OG[g]}</div>`; }
+    const v = ck.items[x.k] || 0, ip = !!ck.ip[x.k];
+    h += `<span class="pi"><button class="cy ${CK_CLS[v]}" data-act="ck" data-k="${x.k}" title="Clic: ✓ giusto → ✗ lessico (parola sbagliata) → ✗ forma (grammatica) → ✗ lessico + forma">${v ? CK_LBL[v] + ' · ' : '— '}${esc(x.l)}</button><button class="cy pr ${ip ? 'no' : 'n'}" data-act="ip" data-k="${x.k}" title="Pronunciata male? clic: sì / no">${ip ? '🔊✗' : '🔊'}</button></span>`;
+  });
   tw('t-ck').innerHTML = h;
   tw('t-cnt').innerHTML = CNT.map(x => `<span class="cnt" title="${esc(x.t)}">${esc(x.l)} <button data-act="cnt" data-k="${x.k}" data-d="-1">−</button><b>${ck.cnt[x.k]}</b><button data-act="cnt" data-k="${x.k}" data-d="1">+</button></span>`).join('');
-  tw('t-pr').innerHTML = PRON.map(w => `<button data-act="pr" data-w="${w}" class="${ck.pr[w] ? 'on' : ''}">${esc(w)}${ck.pr[w] > 1 ? ' ×' + ck.pr[w] : ''}</button>`).join('');
+  tw('t-pr').innerHTML = PRON.concat(Object.keys(ck.pr).filter(w => !PRON.includes(w))).map(w => `<button data-act="pr" data-w="${w}" class="${ck.pr[w] ? 'on' : ''}">${esc(w)}${ck.pr[w] > 1 ? ' ×' + ck.pr[w] : ''}</button>`).join('');
   renderTeacherRubric(); renderTeacherSaved();
 }
 function renderTeacherRubric() {
@@ -2012,7 +2025,9 @@ function onTeacherClick(e) {
   else if (act === 'treset') timerReset();
   else if (act === 'newperson') { newOralPerson(true); renderTW(); pushLive(); }
   else if (act === 'oq') showOralQ(+b.dataset.i);
-  else if (act === 'ck') { const k = b.dataset.k; ck.items[k] = ((ck.items[k] || 0) + 1) % 3; renderTWOral(); pushLive(); }
+  else if (act === 'ck') { const k = b.dataset.k; ck.items[k] = ((ck.items[k] || 0) + 1) % 5; renderTWOral(); pushLive(); }
+  else if (act === 'ip') { const k = b.dataset.k; ck.ip[k] = !ck.ip[k]; renderTWOral(); pushLive(); }
+  else if (act === 'nadd') addPronWords();
   else if (act === 'part') setOralPart(+b.dataset.v);
   else if (act === 'help') toggleOralHelp();
   else if (act === 'cnt') { const k = b.dataset.k; ck.cnt[k] = Math.max(0, ck.cnt[k] + +b.dataset.d); renderTWOral(); pushLive(); }
@@ -2024,10 +2039,15 @@ function onTeacherClick(e) {
   else if (act === 'clear') { if (teacherWin.confirm('Cancellare tutti i voti salvati su questo computer?')) { storeGrades([]); renderTeacherSaved(); } }
   else if (act === 'del') { const g = loadGrades(); g.splice(+b.dataset.i, 1); storeGrades(g); renderTeacherSaved(); }
 }
+function addPronWords() {
+  const el = tw('t-inpr'); if (!el) return;
+  el.value.split(',').map(w => w.trim()).filter(Boolean).forEach(w => { ck.pr[w] = (ck.pr[w] || 0) + 1; });
+  el.value = ''; renderTWOral(); pushLive();
+}
 function resetOral(keepName) {
   Object.keys(rub).forEach(k => delete rub[k]); Object.keys(rubManual).forEach(k => delete rubManual[k]);
   ck = ckNew();
-  if (twOpen()) { if (!keepName) tw('t-name').value = ''; tw('t-note').value = ''; tw('t-job').value = ''; }
+  if (twOpen()) { if (!keepName) tw('t-name').value = ''; tw('t-note').value = ''; tw('t-job').value = ''; tw('t-inpr').value = ''; }
   nameFocus = '';
   renderTW();
 }
