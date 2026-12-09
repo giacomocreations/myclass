@@ -5160,6 +5160,49 @@ LUNGHEZZA: Massimo 280 parole totali. Conciso e diretto.`;
             };
         }
 
+        // ── Compiti per un giorno specifico ───────────────────────────────
+        // Di norma i compiti sono per la lezione successiva. Se la lezione ha
+        // `compitiPer` (data ISO scelta a mano) la scadenza è quel giorno.
+        // Agli alunni arriva in coda al testo: «(Assegnati per il gg/mm/aaaa)»,
+        // che la StudentApp già riconosce (calendario, scadenze, Agenda).
+        const _hwPer = lz => /^\d{4}-\d{2}-\d{2}$/.test(String(lz?.compitiPer || '')) ? lz.compitiPer : '';
+        const _hwEtichetta = iso => { const d = new Date(iso + 'T12:00:00'); return ['dom','lun','mar','mer','gio','ven','sab'][d.getDay()] + ' ' + String(d.getDate()).padStart(2,'0') + '/' + String(d.getMonth()+1).padStart(2,'0'); };
+        /** Testo dei compiti come lo vedono gli alunni (con la data scelta in coda) */
+        const _hwTestoPubblicato = lz => { const t = String(lz?.compiti || '').trim(), p = _hwPer(lz); return t && p ? t + ' (Assegnati per il ' + p.split('-').reverse().join('/') + ')' : t; };
+        /** Riga di stato sotto il campo data: lezione successiva, oppure il giorno scelto */
+        function _hwPerInfo(inp) {
+            const out = document.getElementById(inp.dataset.info); if (!out) return;
+            const iso = inp.value, lez = inp.dataset.lez || '';
+            const cl = inp.id.indexOf('le-') === 0 ? null : data.classi?.[currentClass];   // dalla Bacheca la classe non è quella aperta
+            if (!iso) {
+                const nx = cl && lez ? _prossimaLezioneDopo(cl, lez, null) : null;
+                out.style.color = '#8a90a8';
+                out.textContent = 'vuoto = per la lezione successiva' + (nx ? ' (' + _hwEtichetta(nx.data) + ')' : '');
+                return;
+            }
+            let warn = '';
+            if (lez && iso <= lez) warn = '⚠️ la data è uguale o precedente a quella della lezione';
+            else if (cl && !getLessonDates(cl.pianificazione?.orario || [], _annoInizio(), _annoFine()).some(x => x.data === iso))
+                warn = '⚠️ non è un giorno di lezione della classe: tra i «compiti da controllare» non comparirà';
+            out.style.color = warn ? '#b45309' : '#2e7d32';
+            out.textContent = '📅 per ' + _hwEtichetta(iso) + (warn ? ' · ' + warn : '');
+        }
+        /** Campo «per il giorno» (data facoltativa) con pulsante per tornare alla lezione successiva */
+        function _hwPerCampo(idInput, valore, lezIso, onchangeExtra) {
+            const id = idInput + 'Info';
+            return `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;">
+                <span style="font-size:12px;font-weight:700;color:#b45309;">📅 Per il giorno</span>
+                <input type="date" id="${idInput}" value="${valore || ''}" data-lez="${lezIso || ''}" data-info="${id}"
+                    onchange="_hwPerInfo(this);${onchangeExtra || ''}" oninput="${onchangeExtra || ''}" style="padding:4px 8px;border:1.5px solid #e0d6b8;border-radius:8px;font-size:13px;font-family:inherit;">
+                <button type="button" onclick="const i=document.getElementById('${idInput}');i.value='';i.dispatchEvent(new Event('change'));" title="Torna alla regola normale: compiti per la lezione successiva" style="padding:3px 10px;border-radius:12px;border:1.5px solid #d6c9a0;background:#fff;color:#92400e;cursor:pointer;font-size:11px;font-weight:700;">↺ Lezione successiva</button>
+                <span id="${id}" style="font-size:11.5px;font-weight:600;"></span>
+            </div>`;
+        }
+
+        // lezioni già pubblicate: la data scelta sta nel testo («(Assegnati per il gg/mm/aaaa)»)
+        const _hwFromTag = t => { const m = String(t || '').match(/\(Assegnati per il (\d{2})\/(\d{2})\/(\d{4})\)/i); return m ? m[3] + '-' + m[2] + '-' + m[1] : ''; };
+        const _hwStripTag = t => String(t || '').replace(/\s*\(Assegnati per il \d{2}\/\d{2}\/\d{4}\)/i, '').trim();
+
         function _argoCopyFallback(el) {
             try {
                 const r = document.createRange(); r.selectNodeContents(el);
@@ -5214,7 +5257,7 @@ LUNGHEZZA: Massimo 280 parole totali. Conciso e diretto.`;
                 // Scadenza compiti = prossima lezione in orario per questa classe
                 let scadenza = '';
                 if (compiti) {
-                    const nx = _prossimaLezioneDopo(cl, lz.data, lz.ora);
+                    const nx = _hwPer(lz) ? { data: _hwPer(lz) } : _prossimaLezioneDopo(cl, lz.data, lz.ora);
                     if (nx) {
                         const dn = new Date(nx.data + 'T12:00:00');
                         scadenza = 'per ' + GG_BREVI[dn.getDay()] + ' ' +
@@ -11559,12 +11602,20 @@ Rispondi SOLO con JSON valido (niente testo prima/dopo):
                 if (!lezioni.length) continue;      // nessuna lezione pianificata quel giorno: risali
                 const testi = [];
                 lezioni.forEach(lz => {
+                    if (_hwPer(lz)) return;         // compiti con giorno scelto a mano: contano quel giorno (sotto)
                     const t = String(lz.compiti || '').trim();
                     if (t && !testi.includes(t)) testi.push(t);
                 });
+                piano.forEach(lz => {               // compiti assegnati prima per questo giorno
+                    const t = String(lz.compiti || '').trim();
+                    if (t && _hwPer(lz) === isoDate && lz.data < isoDate && !testi.includes(t)) testi.push(t);
+                });
                 return { testo: testi.join('\n'), data: giorno };  // trovati o "consumati": stop
             }
-            return { testo: '', data: '' };
+            // nessuna lezione prima: restano comunque i compiti assegnati per questo giorno
+            const solo = [];
+            piano.forEach(lz => { const t = String(lz.compiti || '').trim(); if (t && _hwPer(lz) === isoDate && lz.data < isoDate && !solo.includes(t)) solo.push(t); });
+            return { testo: solo.join('\n'), data: '' };
         }
 
         /** Sabato della settimana lavorativa successiva (ISO) */
@@ -12281,16 +12332,23 @@ Rispondi SOLO con JSON valido (niente testo prima/dopo):
                     perGiorno.get(s.data).push(s);
                 });
                 let ultimi = { testo: '', data: '' };
+                // compiti con giorno scelto a mano: arrivano a quel giorno, non alla lezione dopo
+                const perData = {};
+                piano.forEach(lz => { const t = String(lz.compiti || '').trim(), d = _hwPer(lz); if (t && d && lz.data < d) (perData[d] = perData[d] || []).push(t); });
                 [...perGiorno.keys()].sort().forEach(giorno => {
                     const slots = perGiorno.get(giorno).sort((a, b) => a.ora - b.ora);
-                    if (giorno >= today) { compitiPerGiorno[giorno] = ultimi; primaOraGiorno[giorno] = slots[0].id; }
+                    if (giorno >= today) {
+                        const extra = (perData[giorno] || []).filter(t => !ultimi.testo.split('\n').includes(t));
+                        compitiPerGiorno[giorno] = extra.length ? { testo: [ultimi.testo, ...extra].filter(Boolean).join('\n'), data: ultimi.data } : ultimi;
+                        primaOraGiorno[giorno] = slots[0].id;
+                    }
                     if (saltati[giorno]) return;
                     const lezioni = [...new Set(slots
                         .map(ps => piano.find(l => lzMatchesSlot(l, ps)))
                         .filter(lz => lz && !_isLezioneVuota(lz)))];
                     if (!lezioni.length) return;   // nessuna lezione quel giorno: valgono ancora i compiti precedenti
                     const testi = [];
-                    lezioni.forEach(lz => { const t = String(lz.compiti || '').trim(); if (t && !testi.includes(t)) testi.push(t); });
+                    lezioni.forEach(lz => { if (_hwPer(lz)) return; const t = String(lz.compiti || '').trim(); if (t && !testi.includes(t)) testi.push(t); });
                     ultimi = { testo: testi.join('\n'), data: giorno };
                 });
             }
@@ -12501,7 +12559,7 @@ Rispondi SOLO con JSON valido (niente testo prima/dopo):
                             // Per lezioni non oggi: compiti da portare quel giorno (solo Prossime lezioni) + compiti assegnati
                             if (!isToday) {
                                 return (isPast ? '' : _compitiPerGiornoHTML(opts?.compitiPerOggi))
-                                    + (activity.compiti ? '<div class="lesson-homework">📚 Compiti assegnati: '+activity.compiti+'</div>' : '');
+                                    + (activity.compiti ? '<div class="lesson-homework">📚 Compiti assegnati'+(_hwPer(activity) ? ' <strong>per '+_hwEtichetta(_hwPer(activity))+'</strong>' : '')+': '+activity.compiti+'</div>' : '');
                             }
                             // Per la lezione DI OGGI: mostra ENTRAMBI
                             let result = '';
@@ -12527,7 +12585,7 @@ Rispondi SOLO con JSON valido (niente testo prima/dopo):
                                                         // 2) Compiti assegnati oggi (per la prossima volta)
                             if (activity.compiti) {
                                 result += '<div class="lesson-homework" style="border-left:4px solid #667eea;background:#f0f2ff;color:#3730a3;padding:8px 12px;">'
-                                    +'📝 <strong>Assegnati oggi:</strong> '+activity.compiti+'</div>';
+                                    +'📝 <strong>Assegnati oggi'+(_hwPer(activity) ? ' per '+_hwEtichetta(_hwPer(activity)) : '')+':</strong> '+activity.compiti+'</div>';
                             }
                             return result;
                         })()}
@@ -12668,6 +12726,7 @@ Rispondi SOLO con JSON valido (niente testo prima/dopo):
                         <textarea id="editCompiti" style="min-height:60px" autocomplete="off">${activity.compiti||''}</textarea>
                         <div class="ac-dropdown" id="acDropCompiti"></div>
                     </div>
+                    ${_hwPerCampo('editCompitiPer', _hwPer(activity), String(data_iso).split('_')[0], "_lessonEditSoon&&_lessonEditSoon()")}
                     ${activity?.pianoDettagliato ? `<button type="button" onclick="compilaCompitiDalPiano('${data_iso}')" style="margin-top:6px;padding:5px 14px;border-radius:14px;border:1.5px solid #388e3c;background:white;color:#388e3c;cursor:pointer;font-size:12px;font-weight:700;">📚 Compila compiti dal piano</button>` : ''}
                     <div id="compitiRecentiBox" class="pagine-repo" style="margin-top:6px;"></div>
                 </div>
@@ -12696,6 +12755,7 @@ Rispondi SOLO con JSON valido (niente testo prima/dopo):
             _loadModalRisorse(data_iso);
             _loadCompitiRecenti(data_iso);
             acInit();
+            { const _pi = document.getElementById('editCompitiPer'); if (_pi) _hwPerInfo(_pi); }
             // Se la descrizione è già compilata e il tipo è vuoto, deduci i tag subito
             const descVal = document.getElementById('editDesc')?.value || '';
             const tipoGiaSet = [...document.querySelectorAll('#editTipoWrap input[name="editTipo"]:checked')].length > 0;
@@ -13116,14 +13176,14 @@ Rispondi SOLO con JSON valido (niente testo prima/dopo):
             }, 1500);
             const onChange = () => _lessonEditSoon();
             ov.querySelectorAll('#editTitolo, #editDesc, #editDescStu, #editCompiti').forEach(el => el.addEventListener('input', onChange));
-            ov.querySelectorAll('#editUnit').forEach(el => el.addEventListener('change', onChange));
+            ov.querySelectorAll('#editUnit, #editCompitiPer').forEach(el => el.addEventListener('change', onChange));
             ov.querySelector('#editTipoWrap')?.addEventListener('change', onChange);
         }
 
         function _lessonEditSig() {
             const v = id => document.getElementById(id)?.value ?? '';
             const tipi = [...document.querySelectorAll('#editTipoWrap input[name="editTipo"]:checked')].map(c => c.value).join(',');
-            return JSON.stringify([v('editTitolo'), v('editDesc'), v('editDescStu'), v('editCompiti'), v('editUnit'), tipi]);
+            return JSON.stringify([v('editTitolo'), v('editDesc'), v('editDescStu'), v('editCompiti'), v('editUnit'), tipi, v('editCompitiPer')]);
         }
 
         function _lessonEditSoon() {
@@ -13231,6 +13291,8 @@ Rispondi SOLO con JSON valido (niente testo prima/dopo):
             };
             const _stuEl = document.getElementById('editDescStu');
             if (_stuEl) newData.descrizioneStudent = _stuEl.value;
+            const _perEl = document.getElementById('editCompitiPer');
+            if (_perEl) newData.compitiPer = _perEl.value || '';
             if (activity) {
                 Object.assign(activity, newData);
                 delete activity.vuota; delete activity.creataAuto; // non è più un segnaposto
@@ -17559,6 +17621,7 @@ ${blocco.regole ? blocco.regole + '\nQueste regole valgono per ciò che aggiungi
             // ── Compiti: da controllare (lezione precedente) e da assegnare oggi ──
             const _lvEsc = t => String(t||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\n/g,'<br>');
             let compitiOggi = String(lz.compiti||'').trim();
+            let compitiPer = _hwPer(lz);   // giorno scelto a mano ('' = lezione successiva)
             let compitiPrec = '', compitiPrecData = '';
             try {
                 // Giorno di lezione precedente: compiti di TUTTE le ore (es. 2 ore di fila),
@@ -17567,7 +17630,7 @@ ${blocco.regole ? blocco.regole + '\nQueste regole valgono per ciò che aggiungi
                 if (_cp.testo) { compitiPrec = _cp.testo; compitiPrecData = _cp.data; }
             } catch(e) { console.warn('[LIVE] compiti precedenti non calcolabili', e); }
             // Box "compiti da assegnare oggi": sempre presente e modificabile in LIVE
-            const _lvCmpNewInner = () => '<div class="lv-cmp-tit">📌 Compiti da assegnare oggi'
+            const _lvCmpNewInner = () => '<div class="lv-cmp-tit">📌 Compiti da assegnare oggi' + (compitiPer ? ' <span>(per ' + _hwEtichetta(compitiPer) + ')</span>' : '')
                     + '<button class="lv-cmp-edbtn" onclick="lvCmpEdit()" title="Modifica i compiti per la prossima lezione">✏️ Modifica</button></div>'
                     + '<div class="lv-cmp-txt">' + (compitiOggi ? _lvEsc(compitiOggi) : '<span style="opacity:.45;font-style:italic;">— nessun compito assegnato —</span>') + '</div>';
             const compitiHTML = '<div id="lv-compiti">'
@@ -19093,6 +19156,7 @@ ${blocco.regole ? blocco.regole + '\nQueste regole valgono per ciò che aggiungi
                 const box=q('lv-cmp-new'); if(!box)return;
                 box.innerHTML='<div class="lv-cmp-tit">📌 Compiti da assegnare oggi</div>'
                   +'<textarea id="lv-cmp-ed" class="lv-cmp-ed" rows="'+Math.max(3,compitiOggi.split('\n').length+1)+'" placeholder="es. p.45 ex.3-4; studiare i verbi irregolari" onkeydown="lvCmpEdKey(event)">'+_escT(compitiOggi)+'</textarea>'
+                  +'<div style="display:flex;gap:8px;margin-top:6px;align-items:center;flex-wrap:wrap;"><span style="font-size:calc(13px*var(--lv-z,1));font-weight:700;">📅 Per il giorno</span><input type="date" id="lv-cmp-per" value="'+compitiPer+'" min="'+isoDate+'" style="padding:4px 8px;border-radius:8px;border:1px solid rgba(255,255,255,.3);background:rgba(255,255,255,.1);color:inherit;font-family:inherit;"><button class="lvbtn" onclick="document.getElementById(\'lv-cmp-per\').value=\'\'" title="Torna alla lezione successiva">↺ Lezione successiva</button></div>'
                   +'<div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap;"><button class="lvbtn primary" onclick="lvCmpSave()">💾 Salva</button><button class="lvbtn" onclick="lvCmpCancel()">✕ Annulla</button>'
                   +'<span style="font-size:calc(12px*var(--lv-z,1));opacity:.5;align-self:center;">Ctrl+Invio salva · Esc annulla</span></div>';
                 const t=q('lv-cmp-ed'); if(t){ t.focus(); t.setSelectionRange(t.value.length,t.value.length); }
@@ -19102,10 +19166,11 @@ ${blocco.regole ? blocco.regole + '\nQueste regole valgono per ciò che aggiungi
                 const t=q('lv-cmp-ed'); if(!t)return;
                 const nuovi=t.value.replace(/\s+$/,'').replace(/^\s+/,'');
                 compitiOggi=nuovi; LV.cmpEdited=true;
+                const perEl=q('lv-cmp-per'); compitiPer=(perEl&&/^\d{4}-\d{2}-\d{2}$/.test(perEl.value)&&perEl.value>isoDate)?perEl.value:'';
                 if(!(lz._testId||String(slotId).indexOf('test_')===0)){ // LIVE di prova: non scrive nulla
                     const lzF=lvFindLz();
                     if(lzF){
-                        lzF.compiti=nuovi;
+                        lzF.compiti=nuovi; lzF.compitiPer=compitiPer;
                         saveData();
                         try{ if(typeof _lessonEditRefreshViews==='function')_lessonEditRefreshViews(); }catch(e){}
                         try{ if(typeof renderDayPanel==='function')renderDayPanel(); }catch(e){}
@@ -21666,7 +21731,8 @@ ${blocco.regole ? blocco.regole + '\nQueste regole valgono per ciò che aggiungi
             <label style="${lab}">Descrizione / Svolta</label>
             <textarea id="le-descrizione" rows="3" style="${inp}">${_lessEsc(l.descrizione)}</textarea>
             <label style="${lab}">Compiti assegnati</label>
-            <textarea id="le-compiti" rows="3" style="${inp}">${_lessEsc(l.compiti)}</textarea>
+            <textarea id="le-compiti" rows="3" style="${inp}">${_lessEsc(_hwStripTag(l.compiti))}</textarea>
+            ${_hwPerCampo('le-compitiPer', _hwFromTag(l.compiti), l.data, '')}
             <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:18px;">
               <button onclick="_lessEditClose()" style="background:#f3f4f6;color:#444;border:none;border-radius:8px;padding:8px 16px;font-size:13px;font-weight:600;cursor:pointer;">Annulla</button>
               <button id="le-save" onclick="mcSaveLezione('${l._key}')" style="background:#6c47ff;color:#fff;border:none;border-radius:8px;padding:8px 18px;font-size:13px;font-weight:700;cursor:pointer;">💾 Salva</button>
@@ -21675,6 +21741,7 @@ ${blocco.regole ? blocco.regole + '\nQueste regole valgono per ciò che aggiungi
         </div>`;
       _lessEditClose();
       document.body.insertAdjacentHTML('beforeend', html);
+      { const _pi = document.getElementById('le-compitiPer'); if (_pi) _hwPerInfo(_pi); }
     }
 
     function _lessEditClose() {
@@ -21693,7 +21760,7 @@ ${blocco.regole ? blocco.regole + '\nQueste regole valgono per ciò che aggiungi
         ora: v('ora') || null,
         descrizione: v('descrizione') || null,
         pagine: null, // campo tolto: salvando si cancellano anche le pagine rimaste
-        compiti: v('compiti') || null,
+        compiti: (() => { const t = v('compiti'), d = v('compitiPer'); return t ? t + (d ? ' (Assegnati per il ' + d.split('-').reverse().join('/') + ')' : '') : null; })(),
         modificataAt: Date.now()
       };
       if (!upd.data) { alert('La data è obbligatoria.'); return; }
@@ -41698,6 +41765,7 @@ Lingua: inglese per domande ed esempi, italiano SOLO per le istruzioni ("Scegli"
       return [lz.titolo, lz.descrizione, lz.descrizioneStudent, lz.unit, lz.pagine, lz.compiti, (lz.risorse||[]).join(',')]
         .concat(_hw.length ? [_hw.join(',')] : [])   // senza risorse per compito l'impronta resta quella di prima
         .concat(_both.length ? ['E:' + _both.join(',')] : [])
+        .concat(_hwPer(lz) ? ['P:' + _hwPer(lz)] : [])   // senza data scelta a mano l'impronta resta quella di prima
         .concat((() => { const n = _hw.concat(_both).filter(id => (lz.risorseNote||{})[id]).map(id => id + '=' + lz.risorseNote[id]);
                          return n.length ? ['N:' + n.join('|')] : []; })())
         .map(x => String(x || '').trim()).join('\u0001');
@@ -41938,7 +42006,7 @@ Lingua: inglese per domande ed esempi, italiano SOLO per le istruzioni ("Scegli"
         // Agli alunni va la versione più dettagliata; quella breve resta per il registro Argo
         descrizione: (activity.descrizioneStudent || activity.descrizione || '').trim(),
         unit:        (activity.unit        || '').trim(),
-        compiti:     (activity.compiti     || '').trim(),
+        compiti:     _hwTestoPubblicato(activity),   // con «(Assegnati per il gg/mm/aaaa)» se il giorno è scelto a mano
         data:        isoDate,
         ora:         activity.ora != null ? String(activity.ora) : '',
         stato:       'svolta',
@@ -42030,7 +42098,7 @@ Lingua: inglese per domande ed esempi, italiano SOLO per le istruzioni ("Scegli"
             ? '📚 Compiti assegnati — ' + (payload.unit || payload.titolo)
             : '📖 Nuova lezione — ' + (payload.unit || payload.titolo);
           const _nBody  = _hasHw
-            ? payload.compiti.slice(0, 90) + (payload.compiti.length > 90 ? '…' : '')
+            ? (() => { const _c = String(activity.compiti || '').trim() + (_hwPer(activity) ? ' (per ' + _hwEtichetta(_hwPer(activity)) + ')' : ''); return _c.slice(0, 90) + (_c.length > 90 ? '…' : ''); })()
             : 'È disponibile il registro della lezione di oggi.';
           await sendPushToClass(classId, _nTitle, _nBody, _hasHw ? 'compiti' : 'bacheca');
         }
