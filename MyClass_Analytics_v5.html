@@ -2791,6 +2791,11 @@
                                 </div>
                                 <div id="compBarDetail" style="display:none;margin-top:10px;padding:10px 14px;background:#f0f2ff;border-radius:8px;border-left:4px solid #667eea;font-size:13px;"></div>
                             </div>
+                            <div class="chart-box full-width" id="obvChartBox" style="display:none;">
+                                <h4>🎯 Obiettivi raggiunti per unit</h4>
+                                <p style="font-size:12px;color:#888;margin:-4px 0 10px;">Esiti degli obiettivi di ogni unit (come in 🎯 Obiettivi → Esiti alunni). Clicca una unit per vedere i singoli obiettivi.</p>
+                                <div id="obvChartBody"></div>
+                            </div>
                             <div class="chart-box">
                                 <h4>🔥 Trend Ultimi Voti</h4>
                                 <div id="chartSparkWrap" style="padding:8px 0;"></div>
@@ -7054,7 +7059,57 @@ LUNGHEZZA: Massimo 280 parole totali. Conciso e diretto.`;
             if (cv) { const ex = Chart.getChart(cv); if (ex) { try { ex.destroy(); } catch(e){} } }
         }
         
+        // Obiettivi raggiunti per unit (stessi esiti di MyClass → 🎯 Obiettivi → Esiti alunni)
+        function renderStudentObiettivi() {
+            const box = document.getElementById('obvChartBox'), body = document.getElementById('obvChartBody');
+            if (!box || !body) return;
+            box.style.display = 'none';
+            try {
+                const classe = data.classi[currentClass], studente = classe?.studenti?.[currentStudent];
+                if (!studente || typeof obvStato !== 'function') return;
+                const unita = classe.pianificazione?.programmazione?.unita || [];
+                const COL = { raggiunto:'#22c55e', parziale:'#facc15', non_raggiunto:'#ef4444', np:'#d1d5db' };
+                const LBL = { raggiunto:'✅ raggiunto', parziale:'🟡 parziale', non_raggiunto:'❌ non raggiunto', np:'— non valutato' };
+                const esc = t => String(t == null ? '' : t).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+                let html = '', n = 0;
+                unita.forEach((u, i) => {
+                    if (!u.obiettivi?.length) return;
+                    const nomeU = _obvNomeU(u, i);
+                    const fonti = _obvFonti(studente, classe, nomeU);
+                    const items = [];
+                    u.obiettivi.forEach(o => {
+                        const st = obvStato(studente, classe, u, nomeU, o, fonti);
+                        if (st.stato === 'escluso') return;
+                        items.push({ o, st });
+                    });
+                    if (!items.length) return;
+                    n++;
+                    const c = { raggiunto:0, parziale:0, non_raggiunto:0, np:0 };
+                    items.forEach(x => { c[c[x.st.stato] != null ? x.st.stato : 'np']++; });
+                    const tot = items.length, ok = c.raggiunto + c.parziale, valutati = tot - c.np;
+                    const seg = ['raggiunto','parziale','non_raggiunto','np'].filter(k => c[k])
+                        .map(k => `<div title="${LBL[k]}: ${c[k]}" style="width:${c[k]/tot*100}%;background:${COL[k]};"></div>`).join('');
+                    const det = items.map(x => `<div style="display:flex;gap:8px;align-items:flex-start;padding:3px 0;font-size:12px;">
+                        <span style="flex:none;width:8px;height:8px;border-radius:50%;margin-top:5px;background:${COL[x.st.stato] || COL.np};"></span>
+                        <span style="flex:1;">${esc(x.o.testo)}</span>
+                        <span style="color:#888;white-space:nowrap;">${LBL[x.st.stato] || LBL.np}${x.st.pct != null ? ' · ' + x.st.pct + '%' : ''}</span></div>`).join('');
+                    html += `<details style="margin-bottom:8px;">
+                        <summary style="cursor:pointer;list-style:none;">
+                            <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:3px;"><strong>${esc(nomeU)}</strong>
+                                <span style="color:#555;">${valutati ? ok + '/' + tot + ' raggiunti' + (c.raggiunto !== ok ? ' (' + c.raggiunto + ' pieni)' : '') : 'non ancora valutati'}</span></div>
+                            <div style="display:flex;height:14px;border-radius:7px;overflow:hidden;background:#eee;">${seg}</div>
+                        </summary>
+                        <div style="padding:6px 4px 2px;">${det}</div></details>`;
+                });
+                if (!n) return;
+                html += `<div style="font-size:11px;color:#888;margin-top:6px;">🟩 raggiunto · 🟨 parziale · 🟥 non raggiunto · ⬜ non valutato</div>`;
+                body.innerHTML = html;
+                box.style.display = '';
+            } catch(e) { console.warn('[Grafici] obiettivi studente:', e); }
+        }
+
         function renderStudentCharts() {
+            renderStudentObiettivi();
             const studente = data.classi[currentClass].studenti[currentStudent];
             const allGrades = [..._effectiveGrades(studente.orale).map(g=>({...g,tipo:'orale'})), ..._effectiveGrades(studente.scritto).map(g=>({...g,tipo:'scritto'}))]
                 .sort((a,b) => new Date(a.data) - new Date(b.data));
@@ -24463,6 +24518,29 @@ ${blocco.regole}`;
         });
     }
 
+    /** Lezioni già svolte (data passata: dal giorno dopo in poi) e non ancora pubblicate
+     *  sulla StudentApp, o modificate dopo la pubblicazione. Ricalcolata ad ogni
+     *  disegno del pannello: appena pubblichi, l'avviso sparisce da solo. */
+    function _getLezioniNonPubblicate() {
+        const oggi = new Date().toISOString().split('T')[0];
+        const da = new Date(Date.now() - 21 * 86400000).toISOString().split('T')[0]; // niente arretrato lontano
+        const out = [];
+        (data.classi || []).forEach((cl, idx) => {
+            (cl.pianificazione?.piano || []).forEach(lz => {
+                if (!lz || !lz.data || lz.data >= oggi || lz.data < da) return;
+                if (cl.pianificazione?.giorniSaltati?.[lz.data]) return;
+                if (typeof _isLezioneVuota === 'function' && _isLezioneVuota(lz)) return;
+                if (!String(lz.titolo || '').trim()) return;
+                const st = (typeof _lessonPubState === 'function') ? _lessonPubState(lz) : (lz.pubblicataAt ? 'ok' : 'no');
+                if (st === 'ok') return;
+                out.push({ classe: cl.nome, classeIdx: idx, data: lz.data, ora: lz.ora, titolo: lz.titolo,
+                           bozza: lz.bozza === true, modificata: st === 'stale' });
+            });
+        });
+        out.sort((a, b) => a.data.localeCompare(b.data) || (a.ora || 99) - (b.ora || 99));
+        return out;
+    }
+
     /** Raccoglie tutti i dati strutturati per il briefing */
     function _getBriefingStructuredData(targetDate) {
         const dateStr = targetDate.toISOString().split('T')[0];
@@ -24927,6 +25005,28 @@ Non ripetere meccanicamente tutti i dati: sintetizza e dai priorità a ciò che 
             html += `<div style="font-size:12px;color:#991b1b;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:7px 11px;margin-bottom:10px;line-height:1.45;">⚠️ <strong>Dati non aggiornati.</strong> ${ds.da ? 'Su «' + String(ds.da).replace(/</g,'&lt;') + '»' : 'Su un altro dispositivo'} il piano è stato modificato (${_syncFmt(ds.driveMod)}) e questo dispositivo non ha ancora caricato la nuova versione: lezioni e promemoria qui sotto possono essere vecchi. ${ds.motivo === 'conflitto' ? 'Anche qui ci sono modifiche non ancora su Drive: scegli quale versione tenere.' : ds.motivo === 'modifica' ? 'Chiudi la lezione aperta in modifica: poi l\'agente carica la versione nuova.' : 'Riconnetti Google Drive (o ricarica la pagina) per aggiornarli.'}</div>`;
         }
 
+        // ── Lezioni svolte e non pubblicate (ricalcolate sul piano di adesso) ──
+        try {
+            const nonPub = _getLezioniNonPubblicate();
+            if (nonPub.length) {
+                html += `<div class="briefing-section-label" style="color:#b45309;">📡 Lezioni svolte non pubblicate — ${nonPub.length}</div>
+                <div class="briefing-struct" style="border-color:#fde8c8;background:#fffbf3;">`;
+                nonPub.forEach(l => {
+                    const d = new Date(l.data + 'T12:00:00');
+                    const dl = d.getDate() + '/' + (d.getMonth() + 1);
+                    const nota = l.bozza ? 'è ancora in bozza: validala e pubblicala'
+                               : l.modificata ? 'modificata dopo la pubblicazione: ripubblica'
+                               : 'non ancora pubblicata sulla StudentApp';
+                    html += `<div class="briefing-struct-row" style="flex-direction:column;align-items:flex-start;gap:2px;">
+                        <div><strong>${l.classe}</strong> <span style="color:#888;font-size:11px;">${dl}</span> — ${String(l.titolo).replace(/</g,'&lt;')}</div>
+                        <div style="font-size:11px;color:#b45309;">⚠️ ${nota}</div>
+                        <div><button onclick="showClassLezione(${l.classeIdx},'${l.data}')" style="padding:2px 10px;border-radius:9px;border:1px solid #c5cae9;background:white;color:#3949ab;cursor:pointer;font-size:11px;font-family:inherit;font-weight:700;">✏️ Apri lezione</button></div>
+                    </div>`;
+                });
+                html += `</div>`;
+            }
+        } catch(e) { console.warn('[Agente] lezioni non pubblicate:', e); }
+
         if (store.status === 'loading') {
             html += `<div style="color:#888;font-size:14px;display:flex;align-items:center;gap:8px;"><span class="agent-spinner"></span> Generazione briefing in corso…</div>`;
         } else if (store.status === 'ready' && store.narrative) {
@@ -25246,6 +25346,9 @@ Non ripetere meccanicamente tutti i dati: sintetizza e dai priorità a ciò che 
             if (btn) { btn.disabled = false; btn.textContent = '🔄 Aggiorna'; }   // se il caricamento non va a buon fine
             return;
         }
+
+        // Lezioni pubblicate da un altro dispositivo: si allineano i flag prima di avvisare
+        try { await Promise.all((data.classi || []).map((_, i) => _syncPublishedFlags(i))); } catch(e) {}
 
         const targetDate = _getBriefingTargetDate();
         const dateStr    = targetDate.toISOString().split('T')[0];
