@@ -43323,6 +43323,7 @@ Rispondi SOLO con JSON valido, una voce per ogni domanda:
                     <div style="font-size:12px;color:#888;margin-top:3px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">${n} obiettivi ${badges}</div>
                 </div>
                 <button onclick="obvApriUnita(${i})" style="${_OBV_BTN}">Apri</button>
+                ${n ? `<button onclick="obvCancellaUnita(${i})" title="Cancella gli obiettivi di questa unit (solo per la classe ${_obvEsc(classe.nome)})" style="${_OBV_BTN}border-color:#fca5a5;color:#b91c1c;">Cancella</button>` : ''}
             </div>`;
         }).join('');
         return righe + `<div style="margin-top:14px;padding:12px 14px;background:#f7f8fc;border:1px solid #e8eaf6;border-radius:10px;">
@@ -43657,6 +43658,24 @@ Rispondi SOLO con JSON valido, una voce per ogni domanda:
         if (!m.griglie.length) delete m.griglie;
         if (!Object.keys(m).length) delete ctx.u.obiettiviOrale;
         saveData(); _obvRender();
+    }
+    // Cancella gli obiettivi di una unit, solo per la classe aperta: testo, pubblicazione,
+    // esiti visibili, abbinamento della griglia orale ed esiti corretti a mano degli alunni.
+    // La unit nella programmazione resta; le altre classi non si toccano.
+    function obvCancellaUnita(i) {
+        const classe = data.classi?.[_obvUI.ci];
+        const u = classe?.pianificazione?.programmazione?.unita?.[i];
+        if (!u) return;
+        const nomeU = _obvNomeU(u, i);
+        const n = u.obiettivi?.length || 0;
+        if (!confirm(`Cancellare i ${n} obiettivi di «${nomeU}» nella classe ${classe.nome}?\n\nSi tolgono anche dalla StudentApp (dopo la prossima sincronizzazione) e gli esiti corretti a mano. Le altre classi non cambiano. Non si può annullare.`)) return;
+        _obvPulisciEsiti(classe, nomeU);
+        u.obiettivi = [];
+        u.obiettiviPubblicati = false;
+        u.obiettiviEsitiVisibili = false;
+        delete u.obiettiviOrale;
+        saveData(); renderUnitSelector(); _obvRender();
+        if (typeof _mcToast === 'function') _mcToast(`🗑️ Obiettivi di ${nomeU} cancellati (${classe.nome})`, 5000);
     }
     function _obvPulisciEsiti(classe, nomeU, oid) {
         (classe.studenti || []).forEach(s => {
