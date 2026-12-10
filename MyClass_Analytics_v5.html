@@ -7066,39 +7066,33 @@ LUNGHEZZA: Massimo 280 parole totali. Conciso e diretto.`;
             box.style.display = 'none';
             try {
                 const classe = data.classi[currentClass], studente = classe?.studenti?.[currentStudent];
-                if (!studente || typeof obvStato !== 'function') return;
-                const unita = classe.pianificazione?.programmazione?.unita || [];
+                if (!studente || typeof _obiettiviForSync !== 'function') return;
+                // Stesse unit e stessi obiettivi che vede l'alunno nella StudentApp
+                // (solo unit pubblicate, senza gli obiettivi non previsti per lui),
+                // ma con gli esiti sempre visibili al docente.
+                const unita = _obiettiviForSync(studente, classe, true) || [];
                 const COL = { raggiunto:'#22c55e', parziale:'#facc15', non_raggiunto:'#ef4444', np:'#d1d5db' };
                 const LBL = { raggiunto:'✅ raggiunto', parziale:'🟡 parziale', non_raggiunto:'❌ non raggiunto', np:'— non valutato' };
                 const esc = t => String(t == null ? '' : t).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
                 let html = '', n = 0;
-                unita.forEach((u, i) => {
-                    if (!u.obiettivi?.length) return;
-                    const nomeU = _obvNomeU(u, i);
-                    const fonti = _obvFonti(studente, classe, nomeU);
-                    const items = [];
-                    u.obiettivi.forEach(o => {
-                        const st = obvStato(studente, classe, u, nomeU, o, fonti);
-                        if (st.stato === 'escluso') return;
-                        items.push({ o, st });
-                    });
-                    if (!items.length) return;
+                unita.forEach(u => {
+                    const items = u.items || [];
                     // Solo le unit con almeno un obiettivo valutato
-                    if (!items.some(x => ['raggiunto','parziale','non_raggiunto'].includes(x.st.stato))) return;
+                    if (!items.some(x => ['raggiunto','parziale','non_raggiunto'].includes(x.s))) return;
                     n++;
                     const c = { raggiunto:0, parziale:0, non_raggiunto:0, np:0 };
-                    items.forEach(x => { c[c[x.st.stato] != null ? x.st.stato : 'np']++; });
-                    const tot = items.length, ok = c.raggiunto + c.parziale, valutati = tot - c.np;
+                    items.forEach(x => { c[c[x.s] != null ? x.s : 'np']++; });
+                    const tot = items.length, ok = c.raggiunto + c.parziale;
                     const seg = ['raggiunto','parziale','non_raggiunto','np'].filter(k => c[k])
                         .map(k => `<div title="${LBL[k]}: ${c[k]}" style="width:${c[k]/tot*100}%;background:${COL[k]};"></div>`).join('');
                     const det = items.map(x => `<div style="display:flex;gap:8px;align-items:flex-start;padding:3px 0;font-size:12px;">
-                        <span style="flex:none;width:8px;height:8px;border-radius:50%;margin-top:5px;background:${COL[x.st.stato] || COL.np};"></span>
-                        <span style="flex:1;">${esc(x.o.testo)}</span>
-                        <span style="color:#888;white-space:nowrap;">${LBL[x.st.stato] || LBL.np}${x.st.pct != null ? ' · ' + x.st.pct + '%' : ''}</span></div>`).join('');
+                        <span style="flex:none;width:8px;height:8px;border-radius:50%;margin-top:5px;background:${COL[x.s] || COL.np};"></span>
+                        <span style="flex:1;">${esc(x.t)}</span>
+                        <span style="color:#888;white-space:nowrap;">${LBL[x.s] || LBL.np}${x.p != null ? ' · ' + x.p + '%' : ''}</span></div>`).join('');
                     html += `<details style="margin-bottom:8px;">
                         <summary style="cursor:pointer;list-style:none;">
-                            <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:3px;"><strong>${esc(nomeU)}</strong>
-                                <span style="color:#555;">${valutati ? ok + '/' + tot + ' raggiunti' + (c.raggiunto !== ok ? ' (' + c.raggiunto + ' pieni)' : '') : 'non ancora valutati'}</span></div>
+                            <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:3px;"><strong>${esc(u.unit)}</strong>
+                                <span style="color:#555;">${ok}/${tot} raggiunti${c.raggiunto !== ok ? ' (' + c.raggiunto + ' pieni)' : ''}</span></div>
                             <div style="display:flex;height:14px;border-radius:7px;overflow:hidden;background:#eee;">${seg}</div>
                         </summary>
                         <div style="padding:6px 4px 2px;">${det}</div></details>`;
@@ -42756,7 +42750,7 @@ Rispondi SOLO con JSON valido, niente altro:
 
     // Payload per la StudentApp (history_priv/{codice}/myclass/obiettivi):
     // solo le unit pubblicate, senza gli obiettivi non previsti per l'alunno.
-    function _obiettiviForSync(studente, classe) {
+    function _obiettiviForSync(studente, classe, conEsitiSempre) {
         const unita = classe?.pianificazione?.programmazione?.unita || [];
         const corr = _obvUnitaCorrente(classe);
         const out = [];
@@ -42769,7 +42763,8 @@ Rispondi SOLO con JSON valido, niente altro:
                 const st = obvStato(studente, classe, u, nomeU, o, fonti);
                 if (st.stato === 'escluso') return;
                 const it = { id: o.id, t: o.testo, a: o.area };
-                if (u.obiettiviEsitiVisibili) it.s = st.stato;
+                if (u.obiettiviEsitiVisibili || conEsitiSempre) it.s = st.stato;
+                if (conEsitiSempre) { it.p = st.pct; }
                 items.push(it);
             });
             if (items.length) out.push({ unit: nomeU, ord: i, corrente: i === corr, esiti: !!u.obiettiviEsitiVisibili, items });
