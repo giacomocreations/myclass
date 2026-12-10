@@ -7883,8 +7883,13 @@ function _tourShownSet(v) {
 // punteggio e cronologia. Una volta sola per consegna (tourFix): un esercizio
 // reinserito a mano dal docente resta reinserito. Le esclusioni fatte dal
 // docente (senza il segno tour) non si toccano.
+const _tourFixBusy = {};
 async function _tourFixSession(code) {
   if (!db || !code || code !== S.liveCode || !S.liveTournament || !S.liveActivity) return;
+  // Una sola correzione alla volta per sessione: due aperture ravvicinate (o due
+  // schede) non devono scriversi addosso
+  if (_tourFixBusy[code]) return;
+  _tourFixBusy[code] = true;
   try {
     const ctl = (await _fbGet(db.ref('livelearn/control/' + code), 6000)).val() || {};
     const tour = _tourNormalize(ctl.tour);
@@ -7893,14 +7898,26 @@ async function _tourFixSession(code) {
     const all = (await _fbGet(db.ref('livelearn/responses/' + code), 8000)).val() || {};
     // Domande mostrate alla classe: segnate dal docente; per i tornei giocati
     // prima che si segnassero, quelle a cui ha risposto almeno un alunno
-    const shown = _tourShownSet(ctl.shown);
-    Object.values(all).forEach(r => {
-      if (!r || r.removed) return;
-      fbArr(r.answers || []).forEach((a, i) => { if (a != null) shown.add(i); });
-    });
+    // Il risultato si fissa una volta sola: l'elenco delle domande mostrate si
+    // congela in shownFinal alla prima correzione, così ogni apertura successiva
+    // (o una consegna corretta più tardi) usa gli stessi dati e dà la stessa percentuale.
+    let shown;
+    if (ctl.shownFinal) shown = _tourShownSet(ctl.shownFinal);
+    else {
+      shown = _tourShownSet(ctl.shown);
+      Object.values(all).forEach(r => {
+        if (!r || r.removed) return;
+        fbArr(r.answers || []).forEach((a, i) => { if (a != null) shown.add(i); });
+      });
+      const snap = {}; shown.forEach(i => { snap[i] = true; });
+      try { await db.ref('livelearn/control/' + code + '/shownFinal').set(Object.keys(snap).length ? snap : null); } catch(e) {}
+    }
     let n = 0;
     for (const [key, r] of Object.entries(all)) {
       if (!r || r.removed || !r.submittedAt || r.tourFix === _TOUR_FIX_V) continue;
+      // Un alunno che fallisce non blocca gli altri (prima l'errore interrompeva
+      // tutto il giro e le consegne rimaste restavano sul totale di 128)
+      try {
       const answers = fbArr(r.answers || []);
       const want = _tourExclMap(tour, qs.length, key, answers, i => shown.has(i));
       const exc = r.excludedQuestions || {};
@@ -7931,9 +7948,11 @@ async function _tourFixSession(code) {
       await ref.child('score').set(_llEffectiveScore(qs2, r2).score);
       _llSyncStudentHistory(code, key).catch(e => console.warn('[torneo] cronologia:', key, e.message));
       n++;
+      } catch(e) { console.warn('[torneo] correzione fallita per', key, e.message); }
     }
     if (n) console.log('[torneo] ' + code + ': ricalcolate le domande che contano per ' + n + ' alunni');
   } catch(e) { console.warn('[torneo] correzione domande non giocate:', e.message); }
+  finally { delete _tourFixBusy[code]; }
 }
 
 // Punti di un alunno nelle domande del turno r; ms = tempo speso sulle risposte giuste
