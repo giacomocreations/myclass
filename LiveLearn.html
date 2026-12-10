@@ -10656,6 +10656,12 @@ function _llNotifySync(esito) {
 // Gira solo nel pannello docente della sessione aperta (usa S.liveActivity).
 // opts.sess / opts.resp: dati gia' letti (evita riletture nel giro su tutta
 // la sessione). opts.onlyIfChanged: non riscrive una voce gia' identica.
+// Data da mostrare in StudentApp. Le consegne d'ufficio fatte riaprendo una sessione
+// chiusa venivano datate all'ora della riapertura: si torna all'ultima attività reale.
+function _llHistoryTs(r) {
+  if (r && r.forcedSubmit && r.updatedAt && r.submittedAt - r.updatedAt > 30 * 60 * 1000) return r.updatedAt;
+  return r.submittedAt;
+}
 async function _llSyncStudentHistory(code, key, prevAlias, opts) {
   opts = opts || {};
   if (!db || !code || !key) return { ok: false, reason: 'parametri mancanti' };
@@ -10679,7 +10685,7 @@ async function _llSyncStudentHistory(code, key, prevAlias, opts) {
     questionMaxOverrides: r.questionMaxOverrides || null,
     questionTimes:        fbArr(r.questionTimes || []),
     finalScore:           eff.score,
-    submittedAt:          r.submittedAt,
+    submittedAt:          _llHistoryTs(r),
     sessionCode:          code,
     activityTitle:        (ctx.activity && ctx.activity.title) || sess.title || '',
     mode:                 _llModeFor(sess, [r.aliasOf, r.name, key])
@@ -10721,7 +10727,7 @@ async function _llSyncStudentHistory(code, key, prevAlias, opts) {
     if (opts.onlyIfChanged) {
       try {
         const cur = (await db.ref(hp).get()).val();
-        same = !!cur && cur.respKey === key && cur.pct === entry.pct && cur.score === entry.score &&
+        same = !!cur && cur.respKey === key && cur.ts === entry.ts && cur.pct === entry.pct && cur.score === entry.score &&
                cur.maxPts === entry.maxPts && (cur.mode || 'test') === entry.mode;
       } catch(e) {}
     }
@@ -12116,11 +12122,15 @@ async function _retroForcedSubmit(code) {
 
   const respSnap = await db.ref('livelearn/responses/' + code).get();
   const responses = respSnap.val() || {};
-  const forcedAt = Date.now();
+  const nowAt = Date.now();
   const writes = [];
 
   Object.entries(responses).forEach(([key, r]) => {
     if (!r || r.removed) return;
+    // Data della consegna d'ufficio: quella reale (ultima attività dell'alunno,
+    // altrimenti chiusura della sessione), NON l'ora in cui il docente riapre la
+    // sessione: altrimenti in StudentApp il test compare "svolto oggi".
+    const forcedAt = r.updatedAt || sessData.closedAt || r.joinedAt || sessData.createdAt || nowAt;
     // Salta chi ha già submittedAt o è recovery_done
     if (r.submittedAt || r.status === 'submitted' || r.status === 'recovery_done') return;
     // Chi era in recovery/waiting_key: marca recovery_done
