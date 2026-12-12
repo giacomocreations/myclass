@@ -13317,6 +13317,10 @@ Rispondi SOLO con JSON valido (niente testo prima/dopo):
         document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { try { _lessonEditFlush(); } catch(e) {} } });
 
         function saveLessonEdit(data_iso) {
+            try {
+                const nuove = _editTipoNuovaVerifica();
+                if (nuove.length && !confirm('⚠️ Stai salvando la lezione come ' + nuove.map(v => v === 'verifica_orale' ? 'VERIFICA ORALE' : 'VERIFICA SCRITTA').join(' + ') + '.\n\nÈ quello che volevi?\n\nOK = salva così · Annulla = torna alla lezione')) return;
+            } catch(e) {}
             if (_lessonEditCtx) { clearTimeout(_lessonEditCtx.timer); clearInterval(_lessonEditCtx.poll); }
             const _ov = _lessonEditCtx?.ov;
             _applyLessonEditFromModal(data_iso, _lessonEditCtx?.ci ?? currentClass);
@@ -15802,6 +15806,38 @@ Rispondi SOLO con JSON valido:
                 });
             }
             _editTipoStyle(chk);
+            _editTipoAvviso();
+        }
+        // Avviso quando la lezione diventa una verifica (a mano o dedotta dal testo)
+        // e prima non lo era: a volte il tag si imposta per sbaglio e non ci si accorge.
+        function _editTipoNuovaVerifica() {
+            const prima = _tipoArr(_lessonEditCtx?.snapshot?.tipo);
+            return [...document.querySelectorAll('#editTipoWrap input[name="editTipo"]:checked')]
+                .map(c => c.value).filter(v => v.startsWith('verifica') && !prima.includes(v));
+        }
+        function _editTipoAvviso() {
+            const wrap = document.getElementById('editTipoWrap'); if (!wrap) return;
+            let box = document.getElementById('editTipoAvviso');
+            const nuove = _editTipoNuovaVerifica();
+            if (!nuove.length) { box?.remove(); return; }
+            if (!box) {
+                box = document.createElement('div');
+                box.id = 'editTipoAvviso';
+                box.style.cssText = 'margin-top:6px;padding:8px 12px;border-radius:8px;background:#fff3cd;border:1.5px solid #e53935;color:#7f1d1d;font-size:13px;font-weight:600;display:flex;align-items:center;gap:10px;flex-wrap:wrap;';
+                wrap.insertAdjacentElement('afterend', box);
+            }
+            const nome = nuove.map(v => v === 'verifica_orale' ? 'Verifica orale' : 'Verifica scritta').join(' + ');
+            box.innerHTML = '<span style="flex:1;min-width:200px;">⚠️ Questa lezione ora è segnata come <b>' + nome + '</b>. Era quello che volevi?</span>'
+                + '<button type="button" onclick="editTipoTogliVerifica()" style="padding:4px 12px;border-radius:12px;border:1.5px solid #e53935;background:white;color:#b71c1c;cursor:pointer;font-size:12px;font-weight:700;font-family:inherit;">↩ Togli verifica</button>';
+            if (typeof _mcToast === 'function') _mcToast('⚠️ Lezione segnata come ' + nome, 4000);
+        }
+        function editTipoTogliVerifica() {
+            const prima = _tipoArr(_lessonEditCtx?.snapshot?.tipo);
+            document.querySelectorAll('#editTipoWrap input[name="editTipo"]').forEach(c => {
+                if (c.value.startsWith('verifica') && c.checked && !prima.includes(c.value)) { c.checked = false; _editTipoStyle(c); }
+            });
+            _editTipoAvviso();
+            document.getElementById('editTipoWrap')?.dispatchEvent(new Event('change'));
         }
         function _editTipoStyle(chk) {
             const lbl = chk.closest('label');
@@ -26942,10 +26978,74 @@ ${sectionInstr}`;
     function agentBadgeUpdate() {
         const badge   = document.getElementById('agenteBadge');
         const pending = agentTasks.filter(t => t.status === 'ready' || t.status === 'proposta').length;
+        try { _agentPopupSoon(); } catch(e) {}
         if (!badge) return;
         if (pending > 0) { badge.textContent = pending; badge.style.display = 'block'; }
         else             { badge.style.display = 'none'; }
     }
+
+    // ── Popup «novità dall'agente» (in basso a destra, tipo chat) ───────────
+    // Si apre quando nell'agente compare qualcosa di nuovo (task pronto, in errore
+    // o proposto). Ogni novità si mostra una volta sola. Si chiude con ✕ quando
+    // vuoi, oppure «Apri» porta alla parte dell'agente di quel messaggio.
+    // Al primo avvio assoluto le cose già presenti si segnano come viste, senza popup.
+    const _AGENT_POP_LBL = { cdc:'🏫 Analisi CdC', glo:'👤 Report GLO', piano:'📋 Piano lezione', pianoparallela:'👥 Piano dalla classe parallela',
+        valscritta:'✍️ Valutazione scritta', valorale:'🎤 Valutazione orale', valdialogo:'🗣️ Valutazione dialogo',
+        analisididattica:'🧑‍🏫 Analisi didattica', audio_abbina:'🔗 Audio da abbinare', fbstorico:'💬 Feedback dallo storico' };
+    let _agentPopTimer = null;
+    function _agentPopupSoon() { clearTimeout(_agentPopTimer); _agentPopTimer = setTimeout(_agentPopupCheck, 1500); }
+    function _agentPopKey(t) { return (t.id || (t.type + '|' + (t.classe || '') + '|' + (t.slotId || t.lessonTitle || ''))) + '#' + t.status; }
+    function _agentPopupCheck() {
+        const attivi = (agentTasks || []).filter(t => ['ready', 'proposta', 'error'].includes(t.status));
+        let visti;
+        const primoAvvio = localStorage.getItem('agent_popup_seen') == null;
+        try { visti = new Set(JSON.parse(localStorage.getItem('agent_popup_seen') || '[]')); } catch(e) { visti = new Set(); }
+        const nuovi = attivi.filter(t => !visti.has(_agentPopKey(t)));
+        if (!nuovi.length) return;
+        nuovi.forEach(t => visti.add(_agentPopKey(t)));
+        // Si ricorda solo quello che esiste ancora (la lista non cresce all'infinito)
+        const ancora = new Set(attivi.map(_agentPopKey));
+        try { localStorage.setItem('agent_popup_seen', JSON.stringify([...visti].filter(k => ancora.has(k)))); } catch(e) {}
+        if (primoAvvio) return;
+        _agentPopupShow(nuovi);
+    }
+    function _agentPopupShow(nuovi) {
+        const esc = x => String(x == null ? '' : x).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+        let box = document.getElementById('agentPopup');
+        // Novità arrivate mentre il popup è già aperto: si aggiungono in cima
+        const prec = box ? (box._nuovi || []) : [];
+        const tutti = nuovi.concat(prec).slice(0, 12);
+        if (!box) {
+            box = document.createElement('div');
+            box.id = 'agentPopup';
+            box.style.cssText = 'position:fixed;right:22px;bottom:90px;z-index:9550;width:330px;max-width:calc(100vw - 32px);background:white;border:1.5px solid #c7d2fe;border-radius:14px;box-shadow:0 10px 36px rgba(60,40,140,.28);font-size:13px;color:#2c3e50;overflow:hidden;';
+            document.body.appendChild(box);
+        }
+        box._nuovi = tutti;
+        const righe = tutti.slice(0, 4).map(t => {
+            const err = t.status === 'error';
+            const lbl = _AGENT_POP_LBL[t.type] || t.type;
+            const det = [t.classe, t.lessonTitle || t.title || t.titolo].filter(Boolean).join(' · ');
+            return '<div style="padding:5px 0;border-bottom:1px solid #eef0ff;"><div style="font-weight:700;">' + lbl + (err ? ' <span style="color:#b91c1c;">· errore</span>' : t.status === 'proposta' ? ' <span style="color:#b45309;">· proposta</span>' : ' <span style="color:#047857;">· pronto</span>') + '</div>'
+                + (det ? '<div style="color:#667;font-size:12px;">' + esc(det) + '</div>' : '') + '</div>';
+        }).join('');
+        const piu = tutti.length > 4 ? '<div style="padding-top:5px;color:#667;font-size:12px;">…e altre ' + (tutti.length - 4) + ' novità</div>' : '';
+        box.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:9px 12px;background:linear-gradient(135deg,#667eea,#764ba2);color:white;">'
+            + '<span style="font-weight:800;flex:1;">🤖 Novità dall\'agente</span>'
+            + '<button type="button" onclick="_agentPopupClose()" title="Chiudi" style="background:none;border:none;color:white;font-size:18px;cursor:pointer;line-height:1;padding:0 2px;">✕</button></div>'
+            + '<div style="padding:8px 12px;">' + righe + piu + '</div>'
+            + '<div style="display:flex;gap:8px;padding:0 12px 10px;"><button type="button" onclick="_agentPopupApri()" style="flex:1;padding:7px;border-radius:9px;border:none;background:#4f46e5;color:white;font-weight:700;cursor:pointer;font-family:inherit;font-size:13px;">Apri nell\'agente →</button>'
+            + '<button type="button" onclick="_agentPopupClose()" style="padding:7px 12px;border-radius:9px;border:1.5px solid #c7d2fe;background:white;color:#4f46e5;font-weight:700;cursor:pointer;font-family:inherit;font-size:13px;">Più tardi</button></div>';
+    }
+    function _agentPopupClose() { document.getElementById('agentPopup')?.remove(); }
+    function _agentPopupApri() {
+        _agentPopupClose();
+        try { showAgente(); } catch(e) { console.warn('[Agente] apertura dal popup:', e); return; }
+        // I task vivono nella «Coda task»
+        try { agentSwitchTab('task'); } catch(e) {}
+    }
+    window._agentPopupClose = _agentPopupClose;
+    window._agentPopupApri = _agentPopupApri;
 
     // Label prossima esecuzione automatica
     function agentNextRunLabel() {
