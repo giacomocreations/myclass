@@ -26985,67 +26985,113 @@ ${sectionInstr}`;
     }
 
     // ── Popup «novità dall'agente» (in basso a destra, tipo chat) ───────────
-    // Si apre quando nell'agente compare qualcosa di nuovo (task pronto, in errore
-    // o proposto). Ogni novità si mostra una volta sola. Si chiude con ✕ quando
-    // vuoi, oppure «Apri» porta alla parte dell'agente di quel messaggio.
-    // Al primo avvio assoluto le cose già presenti si segnano come viste, senza popup.
+    // Copre tutto l'agente: task della coda, briefing e Piano personalizzato
+    // (bozze scritte, testi orali da approvare, coda da elaborare). Ogni novità si
+    // mostra una volta sola. ✕ / «Più tardi» chiudono quando vuoi; «Apri» (o un clic
+    // sulla riga) porta al tab dell'agente a cui la novità si riferisce.
+    // Al primo avvio le cose già presenti si segnano come viste, senza popup. Se il tab
+    // della novità è già aperto sullo schermo non si disturba: la novità è già visibile.
     const _AGENT_POP_LBL = { cdc:'🏫 Analisi CdC', glo:'👤 Report GLO', piano:'📋 Piano lezione', pianoparallela:'👥 Piano dalla classe parallela',
         valscritta:'✍️ Valutazione scritta', valorale:'🎤 Valutazione orale', valdialogo:'🗣️ Valutazione dialogo',
         analisididattica:'🧑‍🏫 Analisi didattica', audio_abbina:'🔗 Audio da abbinare', fbstorico:'💬 Feedback dallo storico' };
+    const _AGENT_POP_TAB = { briefing:'🌅 Briefing', task:'🤖 Coda task', piano:'🎯 Piano personalizzato' };
     let _agentPopTimer = null;
     function _agentPopupSoon() { clearTimeout(_agentPopTimer); _agentPopTimer = setTimeout(_agentPopupCheck, 1500); }
     function _agentPopKey(t) { return (t.id || (t.type + '|' + (t.classe || '') + '|' + (t.slotId || t.lessonTitle || ''))) + '#' + t.status; }
+    // Tutte le novità possibili adesso: { k: chiave stabile, tab, sub, titolo, det }
+    function _agentPopItems() {
+        const out = [];
+        (agentTasks || []).filter(t => ['ready', 'proposta', 'error'].includes(t.status)).forEach(t => {
+            out.push({ k: 't:' + _agentPopKey(t), tab: 'task',
+                titolo: (_AGENT_POP_LBL[t.type] || t.type) + (t.status === 'error' ? ' · errore' : t.status === 'proposta' ? ' · proposta' : ' · pronto'),
+                det: [t.classe, t.lessonTitle || t.title || t.titolo].filter(Boolean).join(' · ') });
+        });
+        try {
+            const b = JSON.parse(localStorage.getItem('agent_briefing') || 'null');
+            if (b && b.targetDate && (b.status === 'ready' || b.status === 'no-ollama')) {
+                const d = new Date(b.targetDate + 'T12:00:00');
+                out.push({ k: 'b:' + b.targetDate, tab: 'briefing', titolo: '🌅 Briefing pronto',
+                    det: 'per ' + ['domenica','lunedì','martedì','mercoledì','giovedì','venerdì','sabato'][d.getDay()] + ' ' + d.getDate() + '/' + (d.getMonth() + 1) });
+            }
+        } catch(e) {}
+        try {
+            (_ppDraftScritto || []).forEach(d => {
+                const orale = typeof _ppDraftOrale === 'function' && _ppDraftOrale(d);
+                out.push({ k: 'pd:' + d.id, tab: 'piano', sub: orale ? 1 : 0,
+                    titolo: (orale ? '🗣️ Piano orale' : '📝 Piano scritto') + ' da approvare',
+                    det: [d.classeNome, d.studentName, d.unit].filter(Boolean).join(' · ') });
+            });
+            (_ppOraleQueue || []).filter(o => o && (o.status || 'pending') === 'pending').forEach(o => {
+                out.push({ k: 'po:' + o.id, tab: 'piano', sub: 1, titolo: '🗣️ Testo orale da approvare',
+                    det: [o.classeNome, o.studentName, o.unit].filter(Boolean).join(' · ') });
+            });
+            (_ppDeferredQueue || []).forEach(q => {
+                out.push({ k: 'pq:' + [q.studentSafe, q.unit, q.tipo, q.queuedAt].join('|'), tab: 'piano', sub: 0, titolo: '🎯 Piano da elaborare',
+                    det: [q.classeNome, q.studentName, q.unit].filter(Boolean).join(' · ') });
+            });
+        } catch(e) {}
+        return out;
+    }
     function _agentPopupCheck() {
-        const attivi = (agentTasks || []).filter(t => ['ready', 'proposta', 'error'].includes(t.status));
+        const items = _agentPopItems();
+        // v2: chiavi nuove (task, briefing, piano personalizzato): la prima volta tutto il presente è «già visto»
+        const primoAvvio = localStorage.getItem('agent_popup_seen') == null || localStorage.getItem('agent_popup_v') !== '2';
+        try { localStorage.setItem('agent_popup_v', '2'); } catch(e) {}
         let visti;
-        const primoAvvio = localStorage.getItem('agent_popup_seen') == null;
         try { visti = new Set(JSON.parse(localStorage.getItem('agent_popup_seen') || '[]')); } catch(e) { visti = new Set(); }
-        const nuovi = attivi.filter(t => !visti.has(_agentPopKey(t)));
-        if (!nuovi.length) return;
-        nuovi.forEach(t => visti.add(_agentPopKey(t)));
+        if (primoAvvio) visti = new Set();
+        const nuovi = items.filter(x => !visti.has(x.k));
         // Si ricorda solo quello che esiste ancora (la lista non cresce all'infinito)
-        const ancora = new Set(attivi.map(_agentPopKey));
-        try { localStorage.setItem('agent_popup_seen', JSON.stringify([...visti].filter(k => ancora.has(k)))); } catch(e) {}
-        if (primoAvvio) return;
-        _agentPopupShow(nuovi);
+        const ancora = new Set(items.map(x => x.k));
+        nuovi.forEach(x => visti.add(x.k));
+        const salva = [...visti].filter(k => ancora.has(k));
+        if (!nuovi.length && !primoAvvio && salva.length === visti.size) return;
+        try { localStorage.setItem('agent_popup_seen', JSON.stringify(salva)); } catch(e) {}
+        if (primoAvvio || !nuovi.length) return;
+        // Tab già aperto davanti agli occhi: nessun popup per quelle novità
+        const agenteAperto = !document.getElementById('agenteView')?.classList.contains('hidden');
+        const daMostrare = nuovi.filter(x => !(agenteAperto && AGENT_TAB === x.tab && (x.tab !== 'piano' || x.sub == null || _ppTabActive === x.sub)));
+        if (daMostrare.length) _agentPopupShow(daMostrare);
     }
     function _agentPopupShow(nuovi) {
         const esc = x => String(x == null ? '' : x).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
         let box = document.getElementById('agentPopup');
         // Novità arrivate mentre il popup è già aperto: si aggiungono in cima
-        const prec = box ? (box._nuovi || []) : [];
-        const tutti = nuovi.concat(prec).slice(0, 12);
+        const tutti = nuovi.concat(box ? (box._nuovi || []) : []).slice(0, 12);
         if (!box) {
             box = document.createElement('div');
             box.id = 'agentPopup';
-            box.style.cssText = 'position:fixed;right:22px;bottom:90px;z-index:9550;width:330px;max-width:calc(100vw - 32px);background:white;border:1.5px solid #c7d2fe;border-radius:14px;box-shadow:0 10px 36px rgba(60,40,140,.28);font-size:13px;color:#2c3e50;overflow:hidden;';
+            box.style.cssText = 'position:fixed;right:22px;bottom:90px;z-index:9550;width:340px;max-width:calc(100vw - 32px);background:white;border:1.5px solid #c7d2fe;border-radius:14px;box-shadow:0 10px 36px rgba(60,40,140,.28);font-size:13px;color:#2c3e50;overflow:hidden;';
             document.body.appendChild(box);
         }
         box._nuovi = tutti;
-        const righe = tutti.slice(0, 4).map(t => {
-            const err = t.status === 'error';
-            const lbl = _AGENT_POP_LBL[t.type] || t.type;
-            const det = [t.classe, t.lessonTitle || t.title || t.titolo].filter(Boolean).join(' · ');
-            return '<div style="padding:5px 0;border-bottom:1px solid #eef0ff;"><div style="font-weight:700;">' + lbl + (err ? ' <span style="color:#b91c1c;">· errore</span>' : t.status === 'proposta' ? ' <span style="color:#b45309;">· proposta</span>' : ' <span style="color:#047857;">· pronto</span>') + '</div>'
-                + (det ? '<div style="color:#667;font-size:12px;">' + esc(det) + '</div>' : '') + '</div>';
-        }).join('');
-        const piu = tutti.length > 4 ? '<div style="padding-top:5px;color:#667;font-size:12px;">…e altre ' + (tutti.length - 4) + ' novità</div>' : '';
+        const righe = tutti.slice(0, 5).map((x, n) =>
+            '<div onclick="_agentPopupApri(' + n + ')" title="Apri: ' + esc(_AGENT_POP_TAB[x.tab]) + '" style="padding:6px 4px;border-bottom:1px solid #eef0ff;cursor:pointer;border-radius:6px;" onmouseover="this.style.background=\'#f5f3ff\'" onmouseout="this.style.background=\'\'">'
+            + '<div style="font-weight:700;">' + esc(x.titolo) + ' <span style="float:right;color:#6366f1;font-size:11px;font-weight:700;">' + esc(_AGENT_POP_TAB[x.tab]) + ' →</span></div>'
+            + (x.det ? '<div style="color:#667;font-size:12px;">' + esc(x.det) + '</div>' : '') + '</div>').join('');
+        const piu = tutti.length > 5 ? '<div style="padding-top:5px;color:#667;font-size:12px;">…e altre ' + (tutti.length - 5) + ' novità</div>' : '';
         box.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:9px 12px;background:linear-gradient(135deg,#667eea,#764ba2);color:white;">'
             + '<span style="font-weight:800;flex:1;">🤖 Novità dall\'agente</span>'
             + '<button type="button" onclick="_agentPopupClose()" title="Chiudi" style="background:none;border:none;color:white;font-size:18px;cursor:pointer;line-height:1;padding:0 2px;">✕</button></div>'
-            + '<div style="padding:8px 12px;">' + righe + piu + '</div>'
-            + '<div style="display:flex;gap:8px;padding:0 12px 10px;"><button type="button" onclick="_agentPopupApri()" style="flex:1;padding:7px;border-radius:9px;border:none;background:#4f46e5;color:white;font-weight:700;cursor:pointer;font-family:inherit;font-size:13px;">Apri nell\'agente →</button>'
+            + '<div style="padding:6px 10px;">' + righe + piu + '</div>'
+            + '<div style="display:flex;gap:8px;padding:0 12px 10px;"><button type="button" onclick="_agentPopupApri(0)" style="flex:1;padding:7px;border-radius:9px;border:none;background:#4f46e5;color:white;font-weight:700;cursor:pointer;font-family:inherit;font-size:13px;">Apri →</button>'
             + '<button type="button" onclick="_agentPopupClose()" style="padding:7px 12px;border-radius:9px;border:1.5px solid #c7d2fe;background:white;color:#4f46e5;font-weight:700;cursor:pointer;font-family:inherit;font-size:13px;">Più tardi</button></div>';
     }
     function _agentPopupClose() { document.getElementById('agentPopup')?.remove(); }
-    function _agentPopupApri() {
+    // Porta al tab dell'agente della novità scelta (la prima se non indicata)
+    function _agentPopupApri(n) {
+        const it = (document.getElementById('agentPopup')?._nuovi || [])[n || 0];
         _agentPopupClose();
         try { showAgente(); } catch(e) { console.warn('[Agente] apertura dal popup:', e); return; }
-        // I task vivono nella «Coda task»
-        try { agentSwitchTab('task'); } catch(e) {}
+        const tab = it ? it.tab : 'task';
+        try { agentSwitchTab(tab); } catch(e) {}
+        if (tab === 'piano' && it && it.sub != null) { try { ppSwitchTab(it.sub); } catch(e) {} }
     }
     window._agentPopupClose = _agentPopupClose;
     window._agentPopupApri = _agentPopupApri;
+    // Controllo periodico: copre briefing e Piano personalizzato, che non passano dal badge
+    setInterval(() => { try { _agentPopupCheck(); } catch(e) {} }, 20000);
+    setTimeout(() => { try { _agentPopupCheck(); } catch(e) {} }, 6000);
 
     // Label prossima esecuzione automatica
     function agentNextRunLabel() {
