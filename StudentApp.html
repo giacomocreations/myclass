@@ -1791,12 +1791,26 @@ function getUpcomingEvents(n=10){
     });
   }
 
+  // ── Compiti con il giorno scelto da MyClass («Assegnati per il gg/mm/aaaa»):
+  // compaiono sempre, anche se dopo quella lezione ce n'è un'altra senza compiti
+  // (la logica sopra si ferma alla prima lezione senza compiti).
+  const sospesiHw = new Set(S.myclass?.giorniSospesi || []), saltatiHw = S.myclass?.giorniSaltati || {};
+  const hwExtra = [];
+  S.lessons.forEach(l=>{
+    if(!l.data || l.data > today || sospesiHw.has(l.data) || saltatiHw[l.data]) return;
+    if(!_haCompiti(l) || (hw && hw.lesson === l)) return;
+    const due = extractHwDate(l.compiti);
+    if(!due || due < today) return;
+    hwExtra.push({lesson:l, due});
+    events.push({type:'hw', title: stripHwDate(l.compiti) || l.titolo, date: due, daysLeft: daysUntil(due), hasDeadline: true, lesson: l});
+  });
+
   // ── Test/attività LiveLearn assegnati e non ancora svolti, che non fanno
   // parte di quei compiti: con scadenza in ordine di data, senza scadenza in
   // fondo (sempre mostrati, non tagliati dal limite n)
   const llNoDate = [];
   { const all = _assignedOpen();
-    const inHw = new Set(hw ? _llPerCompito(hw.lesson, hw.due, all).map(a=>a.code) : []);
+    const inHw = new Set((hw ? _llPerCompito(hw.lesson, hw.due, all) : []).concat(...hwExtra.map(x=>_llPerCompito(x.lesson, x.due, all))).map(a=>a.code));
     all.forEach(a=>{
       if(inHw.has(a.code)) return;
       if(!a.due){ llNoDate.push({type:'ll', title:a.title||'Attività LiveLearn', date:null, daysLeft:null, hasDeadline:false, ll:a}); return; }
