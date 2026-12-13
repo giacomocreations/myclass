@@ -13611,6 +13611,7 @@ Rispondi SOLO con JSON valido (niente testo prima/dopo):
             finally { if (btn) { btn.textContent = orig; btn.disabled = false; } }
             if (task.status !== 'ready' || !task.pianoData) { alert('❌ ' + (task.error || 'Piano non generato.')); return; }
             lz.pianoDettagliato = { ...task.pianoData, ...(pd0?.pianoB ? { pianoB: pd0.pianoB } : {}) };
+            _syncCompitiDaPiano(lz, lz.pianoDettagliato);
             saveData();
             try { renderLezFuture(); } catch(e) {}
             try { if (typeof renderLezSvolte === 'function' && !document.getElementById('tabSvolte')?.classList.contains('hidden')) renderLezSvolte(); } catch(e) {}
@@ -16494,6 +16495,22 @@ Rispondi SOLO con JSON valido:
         }
         window._pdAutoSaveSoon = _pdAutoSaveSoon;
         /** Salva subito il piano del modal aperto (se è cambiato e non è vuoto). Ritorna true se ha salvato. */
+        // I compiti scritti nel piano dettagliato passano da soli ai compiti della lezione
+        // (quelli che si vedono nelle schede Lezioni svolte / Prossime lezioni e in StudentApp).
+        // Si aggiornano finché il campo della lezione è vuoto o ancora uguale all'ultimo
+        // valore copiato dal piano: se li hai scritti o cambiati a mano lì, non si toccano.
+        function _syncCompitiDaPiano(lz, pd) {
+            if (!lz || !pd) return false;
+            const nuovo = String(pd.compiti || '').trim();
+            const attuale = String(lz.compiti || '').trim();
+            const copiato = lz._compitiDaPiano != null ? String(lz._compitiDaPiano).trim() : null;
+            if (nuovo === (copiato || '') && attuale === nuovo) return false;
+            if (attuale && attuale !== copiato) return false;   // scritti a mano nella lezione
+            lz.compiti = nuovo;
+            if (nuovo) lz._compitiDaPiano = nuovo; else delete lz._compitiDaPiano;
+            return true;
+        }
+        window._syncCompitiDaPiano = _syncCompitiDaPiano;
         function _pdFlush() {
             const ctx = _pdEditCtx; if (!ctx) return false;
             clearTimeout(ctx.timer); ctx.timer = null;
@@ -16507,6 +16524,7 @@ Rispondi SOLO con JSON valido:
             const lz = (classe?.pianificazione?.piano||[]).find(p => lzId(p)===ctx.slotId || (!p.ora && p.data===isoDate));
             if (!lz) return false;
             lz.pianoDettagliato = pd;
+            _syncCompitiDaPiano(lz, pd);
             saveData();
             ctx.lastSig = sig;
             const st = document.getElementById('pdAutoSaveState');
@@ -16570,6 +16588,7 @@ Rispondi SOLO con JSON valido:
             const lz = (classe?.pianificazione?.piano||[]).find(p => lzId(p)===slotId || (!p.ora && p.data===isoDate));
             if (!lz) return;
             lz.pianoDettagliato = _pdBuildFromModal();
+            _syncCompitiDaPiano(lz, lz.pianoDettagliato);
             if (_pdEditCtx && _pdEditCtx.slotId === slotId) { clearTimeout(_pdEditCtx.timer); _pdEditCtx.timer = null; _pdEditCtx.lastSig = _pdSig(); }
             saveData();
             // Auto-publish su StudentApp se la lezione è svolta
@@ -25855,6 +25874,7 @@ Non ripetere meccanicamente tutti i dati: sintetizza e dai priorità a ciò che 
             if (_pdHasPianoA(prec) && !confirm(`"${task.lessonTitle}" — ${task.classe} ha già un Piano A. Lo sostituisco con quello generato dall'agente?`)) return;
             const nuovo = task.pianoData || JSON.parse(task.content);
             lz.pianoDettagliato = (prec?.pianoB && !nuovo.pianoB) ? { ...nuovo, pianoB: prec.pianoB } : nuovo;
+            if (typeof _syncCompitiDaPiano === 'function') _syncCompitiDaPiano(lz, lz.pianoDettagliato);
             saveData();
             task.status = 'approved'; task.approvedAt = new Date().toISOString();
             alert(`✅ Piano dettagliato salvato per "${task.lessonTitle}" — ${task.classe}!`);
