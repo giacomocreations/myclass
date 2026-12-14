@@ -23347,6 +23347,20 @@ Ogni scheda minimo 12-14 righe (18-22 per chi ha fatto il recupero). NON aggiung
             console.log('[Agente] Gemini in cooldown quota — skip (riprende alle ' + new Date(_geminiQuotaUntil).toLocaleTimeString('it') + ')');
         }
         // 2. Fallback
+        // Se il docente ha scelto un provider locale (Llama/Gemma/Qwen via Ollama) si prova
+        // quello prima di Anthropic: prima le valutazioni (es. orale «senza trascrizione»)
+        // finivano sempre su Haiku ignorando il provider scelto.
+        const _provLocale = !!localStorage.getItem('ai_provider') && (AI_PROVIDER === 'llama' || AI_PROVIDER === 'qwen' || AI_PROVIDER === 'gemma');
+        if (isValutazione && _provLocale) {
+            try {
+                task.aiProvider = AI_PROVIDER;
+                return await agentOllamaCall(AGENT_SYSTEM + '\n\n' + prompt);
+            } catch (ollamaErr) {
+                if (ollamaErr.name === 'AbortError') throw ollamaErr;
+                if (!AGENT_ANTHROPIC_KEY && !localStorage.getItem('agent_anthropic_key')) throw ollamaErr;
+                console.warn('[Agente] Ollama non raggiungibile — fallback Anthropic:', ollamaErr.message);
+            }
+        }
         if (isValutazione) {
             task.aiProvider = 'anthropic';
             if (AGENT_ANTHROPIC_MODEL === 'haiku') {
