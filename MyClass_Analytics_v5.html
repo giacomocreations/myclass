@@ -23642,6 +23642,32 @@ ${extraTxt}`;
         return { n: voci.length, nonSvolte: nonSvolte.length + pianiNonSvolti, dati };
     }
 
+    // Obiettivi per unit con esito (✅ raggiunto, 🟡 parziale, ❌ non raggiunto) per il prompt
+    // dell'analisi didattica. Stessi esiti di MyClass → 🎯 Obiettivi → Esiti alunni.
+    function _agentObiettiviUnit(studente, classe) {
+        if (typeof _obiettiviForSync !== 'function') return null;
+        const unita = _obiettiviForSync(studente, classe, true) || [];
+        const LBL = { raggiunto: 'raggiunto', parziale: 'PARZIALE', non_raggiunto: 'NON RAGGIUNTO' };
+        const blocchi = [];
+        const ricorrenti = {};
+        unita.forEach(u => {
+            const items = u.items || [];
+            if (!items.some(x => LBL[x.s])) return; // solo unit con almeno un obiettivo valutato
+            const c = { raggiunto: 0, parziale: 0, non_raggiunto: 0 };
+            items.forEach(x => { if (c[x.s] != null) c[x.s]++; });
+            const righe = items.filter(x => LBL[x.s]).map(x => {
+                if (x.s !== 'raggiunto') ricorrenti[x.t] = (ricorrenti[x.t] || 0) + 1;
+                return `  - [${LBL[x.s]}] ${String(x.t).slice(0, 140)}${x.a ? ' (' + x.a + ')' : ''}${x.p != null ? ' · ' + x.p + '%' : ''}`;
+            });
+            blocchi.push(`${u.unit}: ${c.raggiunto} raggiunti, ${c.parziale} parziali, ${c.non_raggiunto} non raggiunti su ${items.length}\n${righe.join('\n')}`);
+        });
+        if (!blocchi.length) return null;
+        const lacune = Object.entries(ricorrenti).filter(([, n]) => n > 1).map(([t, n]) => `- ${String(t).slice(0, 140)} (in ${n} unit)`);
+        const dati = `OBIETTIVI DELLE UNIT (esiti per obiettivo, calcolati da scritti e orali; NON sono voti):\n${blocchi.join('\n')}\n`
+            + (lacune.length ? `Obiettivi non pienamente raggiunti che ricorrono in più unit:\n${lacune.join('\n')}\n` : '');
+        return { n: blocchi.length, dati };
+    }
+
     async function agentTaskAnalisDidattica(task) {
         task.status = 'processing'; agentRenderPanel();
 
@@ -23717,6 +23743,20 @@ Analizza le attività NON valutate (esercitazioni in classe, spiegazioni interat
 **PUNTI DI FORZA**`);
             task.attivitaNonValutate = att.n;
         } catch (e) { console.warn('[Agente] analisi didattica: attività non valutate non lette:', e.message); }
+
+        // ── Obiettivi di ogni unit e loro esiti (anche per le unit con la sola prova orale) ──
+        // Il voto dell'orale è unico (speaking): gli obiettivi di lessico e grammatica
+        // dicono invece cosa è stato raggiunto davvero, anche dove manca lo scritto.
+        try {
+            const ob = _agentObiettiviUnit(studente, classe);
+            if (ob) {
+                prompt = prompt.replace('ISTRUZIONI:\n', () => ob.dati + '\nISTRUZIONI:\n');
+                prompt = prompt.replace('**PUNTI DI FORZA**', () => `**OBIETTIVI DELLE UNIT**
+Analizza i dati "OBIETTIVI DELLE UNIT": per ogni unit indica quali obiettivi sono raggiunti e, soprattutto, quali sono NON raggiunti o solo parziali. Usali per precisare punti di forza e debolezza, in particolare per lessico e grammatica nelle unit in cui c'è solo la prova orale (dove quelle indicazioni sono comprese nel voto unico di speaking). Se un obiettivo non raggiunto si ripete in più unit, segnalalo come lacuna ricorrente. Gli esiti non sono voti: non confonderli con le verifiche e non contraddire i PUNTEGGI COMPETENZE calcolati.
+**PUNTI DI FORZA**`);
+                task.obiettiviUnit = ob.n;
+            }
+        } catch (e) { console.warn('[Agente] analisi didattica: obiettivi non letti:', e.message); }
 
         // Marca come "processing" su Firebase
         try {
