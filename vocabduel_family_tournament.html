@@ -78,6 +78,8 @@ input[type=text]:focus{border-color:var(--blue)}
 .qcard-ico{transition:opacity .25s}
 .qcard-ico svg{width:56px;height:56px;stroke:var(--text2);stroke-width:1.4;fill:none}
 .qcard-ico.hidden{opacity:0;pointer-events:none}
+.qtree:empty{display:none}
+.qtree svg{display:block;width:100%;max-width:500px;height:auto;margin:0 auto .875rem;border:1px solid var(--border);border-radius:12px}
 .qcard-q{font-size:15px;line-height:1.55;color:var(--text);margin-top:.5rem;max-width:380px}
 .qcard-hint{margin-top:6px;font-family:'Unbounded',sans-serif;font-size:11px;font-weight:700;color:var(--text3);letter-spacing:.08em;min-height:18px}
 .word-reveal{margin-top:10px;font-family:'Unbounded',sans-serif;font-size:18px;font-weight:900;letter-spacing:.04em;color:var(--red);opacity:0;transform:translateY(4px);transition:opacity .25s,transform .25s;min-height:26px;}
@@ -166,9 +168,9 @@ input[type=text]:focus{border-color:var(--blue)}
         <li><strong>Round of 32 &amp; Round of 16 – Who is it?</strong> One missing word: <em>She's my mum's sister. She's my ___</em> → aunt · <em>In English: nipote (il figlio di mio fratello)</em> → nephew · <em>cousin: male, female or both?</em> → both</li>
         <li><strong>Quarterfinals – Write the word · Level 1</strong> A clue + the picture + the first letter: <em>He's my dad's brother. He's my u____</em> → uncle</li>
         <li><strong>Semifinals – Write the word · Level 2</strong> A clue with the family of the Word bank (Duncan, Debbie, Mike, Sarah…), no help. Wrong? Try again with the hint (first letter) — then it's worth ½ point</li>
-        <li><strong>Final – ⭐ Family Tree Challenge</strong> Two steps: <em>She's my mum's brother's daughter</em> → cousin, 5 questions. Same rule: the hint only after a first try, for ½ point</li>
+        <li><strong>Final – ⭐ Family Tree Challenge</strong> Look at the family tree: <em>ME</em> and <em>?</em> are marked. <em>I'm Isaac. Who is Sarah? She's my ___</em> → aunt, 5 questions. Same rule: the hint only after a first try, for ½ point</li>
       </ol>
-      <div style="margin-top:6px">Solo le parole del libro (Unit 2: Ex 3 e Ex 5, il box <em>Look!</em> con <em>step-dad</em>, <em>step-mum</em>, <em>step-brother</em>, <em>step-sister</em> e il Word bank 2 a p. 272 con la famiglia di Duncan e Debbie). Nei primi turni anche <em>nipote</em> = nephew / niece / grandson (box <em>Compare</em>), <em>parents</em> ≠ <em>relatives</em> e gli <em>in-laws</em>. Domande sempre diverse, pescate senza ripetizioni e mai la stessa parola due volte nello stesso match. Va bene scrivere solo la parola (<em>aunt</em>) o tutta la frase (<em>She's my aunt</em>). Accettate anche <em>mother</em> / <em>father</em>, <em>grandmother</em> / <em>grandfather</em>, <em>grandpa</em>, <em>granny</em>, <em>auntie</em>, <em>stepfather</em> / <em>stepmother</em>, <em>stepdad</em> senza trattino. Se scrivono il maschile al posto del femminile (o viceversa) il gioco lo fa notare.</div>
+      <div style="margin-top:6px">Solo le parole del libro (Unit 2: Ex 3 e Ex 5, il box <em>Look!</em> con <em>step-dad</em>, <em>step-mum</em>, <em>step-brother</em>, <em>step-sister</em> e il Word bank 2 a p. 272 con la famiglia di Duncan e Debbie). Nei primi turni anche <em>nipote</em> = nephew / niece / grandson (box <em>Compare</em>), <em>parents</em> ≠ <em>relatives</em> e gli <em>in-laws</em>. In finale niente genitivo sassone: l'albero del Word bank (e una famiglia con <em>step-dad</em> / <em>step-mum</em>) mostra chi è chi. Domande sempre diverse, pescate senza ripetizioni e mai la stessa parola due volte nello stesso match. Va bene scrivere solo la parola (<em>aunt</em>) o tutta la frase (<em>She's my aunt</em>). Accettate anche <em>mother</em> / <em>father</em>, <em>grandmother</em> / <em>grandfather</em>, <em>grandpa</em>, <em>granny</em>, <em>auntie</em>, <em>stepfather</em> / <em>stepmother</em>, <em>stepdad</em> senza trattino. Se scrivono il maschile al posto del femminile (o viceversa) il gioco lo fa notare.</div>
       <div style="margin-top:6px;color:var(--green-t);font-weight:600">BYE = auto-advance (se siete meno di 32)</div>
     </div>
     <div class="setup-btns">
@@ -209,6 +211,7 @@ input[type=text]:focus{border-color:var(--blue)}
     <div class="qcard">
       <div class="round-tag" id="rtag"></div>
       <div class="qcard-ico hidden" id="qico"></div>
+      <div class="qtree" id="qtree"></div>
       <div class="qcard-q" id="qtext">—</div>
       <div class="qcard-gap" id="qgap"></div>
       <div class="qcard-hint" id="qhint"></div>
@@ -402,48 +405,73 @@ const DEF2=[
 {q:"My brother and I have got the same birthday and we're the same age.",g:"We're ___.",a:A.twins,k:'twins'},
 {q:"Martha and Molly are sisters. They're both 12 and they've got the same birthday.",g:"They're ___.",a:A.twins,k:'twins'}];
 
-// FINAL – FAMILY TREE CHALLENGE (two steps: "my mum's brother's daughter", "my parents' grandson, but not my son"…)
+// FINAL – FAMILY TREE CHALLENGE (no 's: the family tree shows who is who)
+// t = tree, me = "ME" in the tree, who = "?" in the tree. Tree A = Word bank p. 272, tree B = a step-family (Look! box)
+const TREES={
+ A:{w:640,h:362,people:{duncan:[250,64,'m','Duncan'],debbie:[390,64,'f','Debbie'],julia:[70,184,'f','Julia'],mike:[200,184,'m','Mike'],
+   sarah:[440,184,'f','Sarah'],sam:[570,184,'m','Sam'],isaac:[85,306,'m','Isaac'],lizzie:[195,306,'f','Lizzie'],martha:[445,306,'f','Martha'],molly:[555,306,'f','Molly']},
+   married:[['duncan','debbie'],['julia','mike'],['sarah','sam']],exes:[],
+   kids:[[['duncan','debbie'],['mike','sarah']],[['julia','mike'],['isaac','lizzie']],[['sarah','sam'],['martha','molly']]]},
+ B:{w:640,h:296,legend:true,people:{tom:[90,64,'m','Tom'],kate:[290,64,'f','Kate'],paul:[490,64,'m','Paul'],
+   emma:[130,186,'f','Emma'],jack:[250,186,'m','Jack'],ben:[430,186,'m','Ben'],mia:[550,186,'f','Mia']},
+   married:[['kate','paul']],exes:[['tom','kate']],
+   kids:[[['tom','kate'],['emma','jack']],[['paul'],['ben','mia']]]}};
+function treeSVG(c){const T=TREES[c.t],P=T.people,who=[].concat(c.who||[]),o=[];
+ const ln=(x1,y1,x2,y2,dash)=>o.push(`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#77776f" stroke-width="3"${dash?' stroke-dasharray="8 7"':''}/>`);
+ o.push(`<rect width="${T.w}" height="${T.h}" rx="16" fill="#ffffff"/>`);
+ T.married.forEach(([a,b])=>ln(P[a][0]+27,P[a][1],P[b][0]-27,P[b][1]));
+ T.exes.forEach(([a,b])=>ln(P[a][0]+27,P[a][1],P[b][0]-27,P[b][1],true));
+ T.kids.forEach(([par,ch])=>{const px=par.reduce((s,k)=>s+P[k][0],0)/par.length,py=par.length>1?P[par[0]][1]:P[par[0]][1]+54,cy=P[ch[0]][1],bar=cy-46;
+   ln(px,py,px,bar);const xs=ch.map(k=>P[k][0]);ln(Math.min(px,...xs),bar,Math.max(px,...xs),bar);xs.forEach(x=>ln(x,bar,x,cy-27));});
+ Object.entries(P).forEach(([k,[x,y,g,name]])=>{const col=g==='m'?'#2f7fd0':'#d9488a',bg=g==='m'?'#e3effb':'#fce8f1';
+   o.push(`<circle cx="${x}" cy="${y}" r="26" fill="${bg}" stroke="${col}" stroke-width="2.5"/><circle cx="${x}" cy="${y-7}" r="8.5" fill="${col}"/><path d="M${x-15} ${y+19} Q${x} ${y-5} ${x+15} ${y+19} Z" fill="${col}"/>`);
+   o.push(`<text x="${x}" y="${y+48}" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="19" font-weight="700" fill="#1a1a18">${name}</text>`);
+   const mark=k===c.me?['ME','#1D9E75']:who.includes(k)?['?','#E8A317']:null;
+   if(mark)o.push(`<circle cx="${x}" cy="${y}" r="32" fill="none" stroke="${mark[1]}" stroke-width="5"/><rect x="${x-25}" y="${y-60}" width="50" height="24" rx="12" fill="${mark[1]}"/><text x="${x}" y="${y-42}" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="17" font-weight="700" fill="#ffffff">${mark[0]}</text>`);});
+ if(T.legend){const y=T.h-22;o.push(`<line x1="150" y1="${y}" x2="200" y2="${y}" stroke="#77776f" stroke-width="3"/><text x="210" y="${y+5}" font-family="Arial,Helvetica,sans-serif" font-size="16" fill="#5c5c58">married</text>`);
+   o.push(`<line x1="330" y1="${y}" x2="380" y2="${y}" stroke="#77776f" stroke-width="3" stroke-dasharray="8 7"/><text x="390" y="${y+5}" font-family="Arial,Helvetica,sans-serif" font-size="16" fill="#5c5c58">not married now</text>`);}
+ return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${T.w} ${T.h}" width="${T.w}" height="${T.h}">${o.join('')}</svg>`;}
 const FINAL=[
-{q:"She's my grandad's only daughter, but she isn't my aunt.",g:"She's my ___.",a:A.mum,k:'mum'},
-{q:"She's my dad's wife, but she isn't my step-mum.",g:"She's my ___.",a:A.mum,k:'mum'},
-{q:"He's my grandma's son, but he isn't my uncle.",g:"He's my ___.",a:A.dad,k:'dad'},
-{q:"He's my brother's dad and he's married to my mum.",g:"He's my ___.",a:A.dad,k:'dad'},
-{q:"He's my parents' son, but he isn't me.",g:"He's my ___.",a:A.brother,k:'brother'},
-{q:"I'm a girl. My parents have got two children: me and a boy.",g:"He's my ___.",a:A.brother,k:'brother'},
-{q:"She's my mum's daughter, but she isn't me.",g:"She's my ___.",a:A.sister,k:'sister'},
-{q:"I'm a boy. She's my dad's daughter.",g:"She's my ___.",a:A.sister,k:'sister'},
-{q:"Mike's daughter is Lizzie. Lizzie's brother is Isaac.",g:"Isaac is Mike's ___.",a:A.son,k:'son'},
-{q:"I'm a grandma. My grandson's dad is my child.",g:"He's my ___.",a:A.son,k:'son'},
-{q:"Sam's twins are girls: Martha and Molly.",g:"Molly is Sam's ___.",a:A.daughter,k:'daughter'},
-{q:"I'm a grandad. My granddaughter's mum is my child.",g:"She's my ___.",a:A.daughter,k:'daughter'},
-{q:"She's my mum's mother-in-law.",g:"She's my ___.",a:A.grandma,k:'grandma'},
-{q:"She's Debbie, the mum of Martha's mum.",g:"Debbie is Martha's ___.",a:A.grandma,k:'grandma'},
-{q:"He's my dad's father-in-law.",g:"He's my ___.",a:A.grandad,k:'grandad'},
-{q:"He's Duncan, the dad of Isaac's dad.",g:"Duncan is Isaac's ___.",a:A.grandad,k:'grandad'},
-{q:"I'm Debbie. Isaac is my son Mike's boy.",g:"Isaac is my ___.",a:A.grandson,k:'grandson'},
-{q:"I'm a grandma. He's my daughter's son.",g:"He's my ___.",a:A.grandson,k:'grandson'},
-{q:"I'm Duncan. Lizzie is my son Mike's girl.",g:"Lizzie is my ___.",a:A.granddaughter,k:'granddaughter'},
-{q:"I'm a grandad. She's my son's daughter.",g:"She's my ___.",a:A.granddaughter,k:'granddaughter'},
-{q:"She's my cousin's mum, but she isn't my mum.",g:"She's my ___.",a:A.aunt,k:'aunt'},
-{q:"She's my mum's brother's wife.",g:"She's my ___.",a:A.aunt,k:'aunt'},
-{q:"He's my cousin's dad, but he isn't my dad.",g:"He's my ___.",a:A.uncle,k:'uncle'},
-{q:"He's my dad's sister's husband.",g:"He's my ___.",a:A.uncle,k:'uncle'},
-{q:"She's my mum's brother's daughter.",g:"She's my ___.",a:A.cousin,k:'cousin'},
-{q:"He's my grandparents' grandson, but he isn't me and he isn't my brother.",g:"He's my ___.",a:A.cousin,k:'cousin'},
-{q:"He's my parents' grandson, but he isn't my son.",g:"He's my ___.",a:A.nephew,k:'nephew'},
-{q:"I'm Sarah. Isaac is my brother Mike's son.",g:"Isaac is my ___.",a:A.nephew,k:'nephew'},
-{q:"She's my parents' granddaughter, but she isn't my daughter.",g:"She's my ___.",a:A.niece,k:'niece'},
-{q:"I'm Mike. Martha is my sister Sarah's daughter.",g:"Martha is my ___.",a:A.niece,k:'niece'},
-{q:"I'm a woman. He's my children's dad.",g:"He's my ___.",a:A.husband,k:'husband'},
-{q:"I'm Julia. Mike is my son Isaac's dad.",g:"Mike is my ___.",a:A.husband,k:'husband'},
-{q:"I'm a man. She's my children's mum.",g:"She's my ___.",a:A.wife,k:'wife'},
-{q:"I'm Sam. Sarah is my daughters' mum.",g:"Sarah is my ___.",a:A.wife,k:'wife'},
-{q:"He's my mum's husband, but he isn't my dad.",g:"He's my ___.",a:A.stepdad,k:'stepdad'},
-{q:"He's my step-sister's dad and he's married to my mum.",g:"He's my ___.",a:A.stepdad,k:'stepdad'},
-{q:"She's my dad's wife, but she isn't my mum.",g:"She's my ___.",a:A.stepmum,k:'stepmum'},
-{q:"She's my step-brother's mum and she's married to my dad.",g:"She's my ___.",a:A.stepmum,k:'stepmum'},
-{q:"Two brothers: the same mum, the same dad and the same birthday!",g:"They're ___.",a:A.twins,k:'twins'},
-{q:"My sister and I are both 13 and our birthday is on the same day.",g:"We're ___.",a:A.twins,k:'twins'}];
+{t:'A',me:'isaac',who:'julia',q:"I'm Isaac. Who is Julia?",g:"She's my ___.",a:A.mum,k:'mum'},
+{t:'A',me:'martha',who:'sarah',q:"I'm Martha. Who is Sarah?",g:"She's my ___.",a:A.mum,k:'mum'},
+{t:'A',me:'lizzie',who:'mike',q:"I'm Lizzie. Who is Mike?",g:"He's my ___.",a:A.dad,k:'dad'},
+{t:'A',me:'molly',who:'sam',q:"I'm Molly. Who is Sam?",g:"He's my ___.",a:A.dad,k:'dad'},
+{t:'A',me:'lizzie',who:'isaac',q:"I'm Lizzie. Who is Isaac?",g:"He's my ___.",a:A.brother,k:'brother'},
+{t:'A',me:'sarah',who:'mike',q:"I'm Sarah. Who is Mike?",g:"He's my ___.",a:A.brother,k:'brother'},
+{t:'A',me:'isaac',who:'lizzie',q:"I'm Isaac. Who is Lizzie?",g:"She's my ___.",a:A.sister,k:'sister'},
+{t:'A',me:'mike',who:'sarah',q:"I'm Mike. Who is Sarah?",g:"She's my ___.",a:A.sister,k:'sister'},
+{t:'A',me:'julia',who:'isaac',q:"I'm Julia. Who is Isaac?",g:"He's my ___.",a:A.son,k:'son'},
+{t:'A',me:'debbie',who:'mike',q:"I'm Debbie. Who is Mike?",g:"He's my ___.",a:A.son,k:'son'},
+{t:'A',me:'sam',who:'martha',q:"I'm Sam. Who is Martha?",g:"She's my ___.",a:A.daughter,k:'daughter'},
+{t:'A',me:'duncan',who:'sarah',q:"I'm Duncan. Who is Sarah?",g:"She's my ___.",a:A.daughter,k:'daughter'},
+{t:'A',me:'lizzie',who:'debbie',q:"I'm Lizzie. Who is Debbie?",g:"She's my ___.",a:A.grandma,k:'grandma'},
+{t:'A',me:'molly',who:'debbie',q:"I'm Molly. Who is Debbie?",g:"She's my ___.",a:A.grandma,k:'grandma'},
+{t:'A',me:'isaac',who:'duncan',q:"I'm Isaac. Who is Duncan?",g:"He's my ___.",a:A.grandad,k:'grandad'},
+{t:'A',me:'martha',who:'duncan',q:"I'm Martha. Who is Duncan?",g:"He's my ___.",a:A.grandad,k:'grandad'},
+{t:'A',me:'debbie',who:'isaac',q:"I'm Debbie. Who is Isaac?",g:"He's my ___.",a:A.grandson,k:'grandson'},
+{t:'A',me:'duncan',who:'isaac',q:"I'm Duncan. Who is Isaac?",g:"He's my ___.",a:A.grandson,k:'grandson'},
+{t:'A',me:'duncan',who:'lizzie',q:"I'm Duncan. Who is Lizzie?",g:"She's my ___.",a:A.granddaughter,k:'granddaughter'},
+{t:'A',me:'debbie',who:'molly',q:"I'm Debbie. Who is Molly?",g:"She's my ___.",a:A.granddaughter,k:'granddaughter'},
+{t:'A',me:'isaac',who:'sarah',q:"I'm Isaac. Who is Sarah?",g:"She's my ___.",a:A.aunt,k:'aunt'},
+{t:'A',me:'martha',who:'julia',q:"I'm Martha. Who is Julia?",g:"She's my ___.",a:A.aunt,k:'aunt'},
+{t:'A',me:'lizzie',who:'sam',q:"I'm Lizzie. Who is Sam?",g:"He's my ___.",a:A.uncle,k:'uncle'},
+{t:'A',me:'molly',who:'mike',q:"I'm Molly. Who is Mike?",g:"He's my ___.",a:A.uncle,k:'uncle'},
+{t:'A',me:'isaac',who:'martha',q:"I'm Isaac. Who is Martha?",g:"She's my ___.",a:A.cousin,k:'cousin'},
+{t:'A',me:'molly',who:'lizzie',q:"I'm Molly. Who is Lizzie?",g:"She's my ___.",a:A.cousin,k:'cousin'},
+{t:'A',me:'sarah',who:'isaac',q:"I'm Sarah. Who is Isaac?",g:"He's my ___.",a:A.nephew,k:'nephew'},
+{t:'A',me:'sam',who:'isaac',q:"I'm Sam. Who is Isaac?",g:"He's my ___.",a:A.nephew,k:'nephew'},
+{t:'A',me:'mike',who:'martha',q:"I'm Mike. Who is Martha?",g:"She's my ___.",a:A.niece,k:'niece'},
+{t:'A',me:'julia',who:'molly',q:"I'm Julia. Who is Molly?",g:"She's my ___.",a:A.niece,k:'niece'},
+{t:'A',me:'julia',who:'mike',q:"I'm Julia. Who is Mike?",g:"He's my ___.",a:A.husband,k:'husband'},
+{t:'A',me:'debbie',who:'duncan',q:"I'm Debbie. Who is Duncan?",g:"He's my ___.",a:A.husband,k:'husband'},
+{t:'A',me:'sam',who:'sarah',q:"I'm Sam. Who is Sarah?",g:"She's my ___.",a:A.wife,k:'wife'},
+{t:'A',me:'duncan',who:'debbie',q:"I'm Duncan. Who is Debbie?",g:"She's my ___.",a:A.wife,k:'wife'},
+{t:'B',me:'emma',who:'paul',q:"I'm Emma. My mum and dad aren't married now. Who is Paul?",g:"He's my ___.",a:A.stepdad,k:'stepdad'},
+{t:'B',me:'jack',who:'paul',q:"I'm Jack. Tom is my dad. Who is Paul?",g:"He's my ___.",a:A.stepdad,k:'stepdad'},
+{t:'B',me:'ben',who:'kate',q:"I'm Ben. Paul is my dad. Who is Kate?",g:"She's my ___.",a:A.stepmum,k:'stepmum'},
+{t:'B',me:'mia',who:'kate',q:"I'm Mia. Kate isn't my mum. Who is she?",g:"She's my ___.",a:A.stepmum,k:'stepmum'},
+{t:'A',me:'martha',who:'molly',q:"I'm Martha. Molly and I are sisters and we've got the same birthday.",g:"We're ___.",a:A.twins,k:'twins'},
+{t:'A',who:['martha','molly'],q:"Martha and Molly are sisters. They're both 12 and they've got the same birthday.",g:"They're ___.",a:A.twins,k:'twins'}];
 // ── DATA END ──
 
 const POOLS=[PACK,DEF1,DEF2,FINAL];
@@ -840,12 +868,12 @@ function startMatch(r,m){curR=r;curM=m;const match=rounds[r][m],p1=players[match
 
 function pattern(w){return w.toUpperCase().split('').map((c,i,a)=>(i===0||i===a.length-1||c===' '||c==='-')?c:'_').join(' ');}
 function setIcon(key){const ico=document.getElementById('qico');ico.innerHTML=key&&SVGICO[key]?`<span class="ico-wrap" style="font-size:52px;line-height:1.1">${SVGICO[key]}</span>`:'';}
-function icOf(c){return c.ic||c.k;}
+function icOf(c){return c.t?null:(c.ic||c.k);}
 
 function renderQ(){if(G.qi>=G.totalQ){endMatch();return;}G.locked=false;G.hint=false;G.tries=0;const c=G.cards[G.qi],p=ph();const ico=document.getElementById('qico');
 document.getElementById('rtag').textContent=RNAME[p];
 const qt=document.getElementById('qtext'),qg=document.getElementById('qgap'),inp=document.getElementById('ans'),h=document.getElementById('qhint');
-setIcon(icOf(c));qt.textContent=c.q;
+setIcon(icOf(c));document.getElementById('qtree').innerHTML=c.t?treeSVG(c):'';qt.textContent=c.q;
 if(p===0){ico.classList.add('hidden');qg.textContent=c.g;inp.placeholder='Type the missing word…';h.textContent='';}
 else{ico.classList.toggle('hidden',p!==1);qg.textContent='✏️ '+c.g;inp.placeholder='Type the family word…';h.textContent=p===1?initials(c.a[0]):'';}
 const label=G.sd?'⚡ SUDDEN DEATH · ':(p===3?'⭐ FINAL · ':'');document.getElementById('qprog').textContent=G.sd?'⚡ SUDDEN DEATH':`${label}Q ${G.qi+1} / ${G.totalQ}`;
