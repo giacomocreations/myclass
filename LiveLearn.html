@@ -778,12 +778,12 @@ textarea.qe-ce::placeholder, input.qe-ce::placeholder { color: var(--muted); opa
 .sol-slot { display:inline-flex; flex-direction:column; align-items:center; gap:3px; vertical-align:bottom; line-height:1.2; }
 .sol-above { display:inline-block; font-size:15px; font-weight:900; color:#065f46; background:var(--success-light); border:2px solid var(--success); border-radius:8px; padding:1px 8px; line-height:1.35; white-space:nowrap; }
 .sol-above.sol-line { display:block; white-space:normal; margin-bottom:6px; padding:4px 12px; }
-.sol-above.sol-block { display:block; width:fit-content; margin:0 auto 4px; font-size:12px; }
+.sol-above.sol-block { display:block; width:fit-content; margin:0 auto 4px; font-size:13px; }
 .sol-ok { background:var(--success-light) !important; border-color:var(--success) !important; color:#065f46 !important; -webkit-text-fill-color:#065f46; opacity:1 !important; }
 .sol-half { background:#fef3c7 !important; border-color:#d97706 !important; color:#92400e !important; -webkit-text-fill-color:#92400e; opacity:1 !important; }
 .sol-ko { background:var(--danger-light) !important; border-color:var(--danger) !important; color:#7f1d1d !important; -webkit-text-fill-color:#7f1d1d; opacity:1 !important; }
 .sol-empty { background:white !important; border-color:var(--success) !important; border-style:dashed !important; }
-.sol-given { border:2px solid; border-radius:8px; padding:1px 8px; font-weight:800; }
+.sol-given { border:2px solid; border-radius:8px; padding:1px 8px; font-weight:800; font-size:inherit; }
 .sol-pair { margin-left:auto; padding-left:12px; display:inline-flex; align-items:center; gap:6px; }
 .sol-marked .match-item, .sol-marked .cat-chip, .sol-marked .cat-placed-chip, .sol-marked .cat-col-header,
 .sol-marked .cat-drop-zone, .sol-marked .cat-zone, .sol-marked .ro-chip, .sol-marked .dd-chip, .sol-marked .dd-blank { pointer-events:none; }
@@ -8354,7 +8354,10 @@ function _solMarkCard(root, q, a) {
   if (card.dataset.solMarked) return true;
   const teacher = a === undefined;
   const arr = Array.isArray(a) ? a : a && typeof a === 'object' ? fbArr(a) : typeof a === 'string' && a.trim() ? [a] : [];
-  const above = t => '<span class="sol-above">' + esc(t) + '</span>';
+  // La soluzione ha lo stesso carattere della risposta data (non più piccola): si copia la
+  // grandezza del testo dell'elemento di riferimento
+  const fsOf = el => { try { const f = parseFloat(getComputedStyle(el).fontSize); return f > 0 ? f : 0; } catch(e) { return 0; } };
+  const above = (t, ref) => { const f = ref ? fsOf(ref) : 0; return '<span class="sol-above"' + (f ? ' style="font-size:' + f + 'px"' : '') + '>' + esc(t) + '</span>'; };
   // Spazio nel testo: giusto → verde; sbagliato o vuoto → rosso con la soluzione sopra
   const slot = (el, ok, sol, half) => {
     el.classList.add(teacher ? 'sol-empty' : ok ? 'sol-ok' : half ? 'sol-half' : 'sol-ko');
@@ -8363,7 +8366,7 @@ function _solMarkCard(root, q, a) {
     if (teacher && el.tagName === 'INPUT') el.style.width = Math.max(4, sol.length + 2) + 'ch';
     const w = document.createElement('span');
     w.className = 'sol-slot';
-    w.innerHTML = above(sol);
+    w.innerHTML = above(sol, el);
     el.parentNode.insertBefore(w, el);
     w.appendChild(el);
   };
@@ -8410,7 +8413,7 @@ function _solMarkCard(root, q, a) {
       const ok = !!given && norm(given) === norm(right[li]);
       const p = document.createElement('span');
       p.className = 'sol-pair';
-      p.innerHTML = '→ ' + (teacher ? above(right[li]) : '<span class="sol-slot">' + (ok ? '' : above(right[li])) +
+      p.innerHTML = '→ ' + (teacher ? above(right[li], el) : '<span class="sol-slot">' + (ok ? '' : above(right[li], el)) +
         '<span class="sol-given ' + (ok ? 'sol-ok' : 'sol-ko') + '">' + esc(given || '—') + '</span></span>');
       el.appendChild(p);
     });
@@ -8421,7 +8424,7 @@ function _solMarkCard(root, q, a) {
       done = true;
       const ok = !teacher && !!arr[si] && norm(arr[si]) === norm(sents[si]);
       z.classList.add(teacher ? 'sol-empty' : ok ? 'sol-ok' : 'sol-ko');
-      if (!ok) z.insertAdjacentHTML('beforebegin', '<div class="sol-above sol-line">' + esc(sents[si]) + '</div>');
+      if (!ok) z.insertAdjacentHTML('beforebegin', '<div class="sol-above sol-line"' + (fsOf(z) ? ' style="font-size:' + fsOf(z) + 'px"' : '') + '>' + esc(sents[si]) + '</div>');
     });
   } else if (kind === 'categorization') {
     const cats = fbArr(inner.categories), corr = fbArr(inner.answers), items = fbArr(inner.items);
@@ -8441,7 +8444,7 @@ function _solMarkCard(root, q, a) {
       done = true;
       el.classList.remove('placed');
       el.classList.add(ok ? 'sol-ok' : 'sol-ko');
-      if (!ok) el.insertAdjacentHTML('afterbegin', '<span class="sol-above sol-block">→ ' + esc(cats[Number(corr[ii])] || '') + '</span>');
+      if (!ok) el.insertAdjacentHTML('afterbegin', '<span class="sol-above sol-block"' + (fsOf(el) ? ' style="font-size:' + fsOf(el) + 'px"' : '') + '>→ ' + esc(cats[Number(corr[ii])] || '') + '</span>');
     });
     if (teacher) card.querySelectorAll('.cat-pool, .cat-zone-placeholder').forEach(el => { el.style.display = 'none'; });
   }

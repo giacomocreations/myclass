@@ -23318,7 +23318,14 @@ Ogni scheda minimo 12-14 righe (18-22 per chi ha fatto il recupero). NON aggiung
         return r;
     }
 
+    // Il badge del provider mostra solo l'AI che ha DAVVERO risposto: _agentCallAIInner lo
+    // imposta prima di ogni tentativo, se il tentativo fallisce si torna al valore precedente.
     async function agentCallAI(prompt, task, isValutazione = false) {
+        const prevProv = task ? task.aiProvider : undefined;
+        try { return await _agentCallAIInner(prompt, task, isValutazione); }
+        catch (e) { if (task) { if (prevProv === undefined) delete task.aiProvider; else task.aiProvider = prevProv; } throw e; }
+    }
+    async function _agentCallAIInner(prompt, task, isValutazione = false) {
         // 0. AI scelta per QUESTA valutazione (menu nella scheda): si usa solo quella
         const scelta = task && task.aiScelta;
         if (scelta && scelta !== 'auto' && scelta !== 'claude') return await _agentCallAIScelta(scelta, prompt, task, isValutazione);
@@ -27041,7 +27048,7 @@ ${sectionInstr}`;
             overlay.remove();
             agentRenderPanel(); agentBadgeUpdate();
             console.log(`[Agente] 👤 riscoperta ${displayName} (${curCode}) → genero`);
-            try { await agentTaskValScritta(task); }
+            try { task._listaOnly = true; await agentTaskValScritta(task); }
             catch(e) { task.status = 'error'; task.error = e.message; }
             agentSaveTasks(agentTasks);
             agentRenderPanel(); agentBadgeUpdate();
@@ -27658,7 +27665,9 @@ ${sectionInstr}`;
                                 <td style="padding:3px 8px;font-weight:600;">${(r.nome||'').replace(/</g,'&lt;')}
                                     ${task.status !== 'approved' ? `<button onclick="agentEscludiAlunnoVS('${_jq(task.id)}','${_vsJs(r.nome)}')" title="Togli questo alunno dalla valutazione: nessun voto né feedback all'approvazione (es. ha già il voto da un'altra valutazione)" style="font-size:10px;padding:0 6px;margin-left:4px;border-radius:8px;border:1px solid #ef9a9a;background:#fff5f5;color:#c62828;cursor:pointer;line-height:1.6;">🚫 escludi</button>` : ''}</td>
                                 <td style="text-align:center;padding:3px 8px;">${r.pct ?? '—'}%</td>
-                                <td style="text-align:center;padding:3px 8px;font-weight:700;color:${vColor};">${r.votoLabel||'—'}</td>
+                                <td style="text-align:center;padding:3px 8px;font-weight:700;color:${vColor};">${task.status !== 'approved'
+                                    ? `<input type="number" step="0.5" min="1" max="10" value="${r.votoValue||''}" data-vsvoto="${encodeURIComponent(task.id + '|' + r.nome)}" title="Correggi il voto (es. 9,5 → 10)" style="width:54px;font-size:12px;font-weight:700;padding:1px 4px;border:1.5px solid #a5d6a7;border-radius:6px;text-align:center;color:${vColor};" onchange="agentUpdateVotoVS('${_jq(task.id)}','${_vsJs(r.nome)}',this.value)">`
+                                    : (r.votoLabel||'—')}</td>
                                 <td style="padding:3px 8px;font-size:10px;color:#666;">${tagStr||'—'}</td>
                             </tr>`;
                         }).join('');
@@ -27738,6 +27747,7 @@ ${sectionInstr}`;
                                 <span style="font-size:13px;font-weight:700;color:#2e7d32;">🏆</span>
                                 <input type="number" step="0.5" min="1" max="10" value="${r.votoValue||''}"
                                     style="width:56px;font-size:13px;font-weight:700;padding:2px 5px;border:1.5px solid #a5d6a7;border-radius:6px;text-align:center;"
+                                    data-vsvoto="${encodeURIComponent(task.id + '|' + r.nome)}"
                                     onchange="agentUpdateVotoVS('${_jq(task.id)}','${safeNomeJs}',this.value)">/10
                                 <span style="font-size:12px;color:${vColor};font-weight:700;">${r.pct??'—'}%</span>
                             </div>
@@ -27779,7 +27789,9 @@ ${sectionInstr}`;
                     const missingBlocksBanner = hasMissingBlocks ? `<div style="background:#fff3e0;border:1.5px solid #ffb74d;border-radius:8px;padding:8px 12px;margin-bottom:10px;font-size:12px;color:#e65100;">
                         ${isMissingProcessing
                             ? `<span class="agent-spinner"></span> <strong>Generazione in corso…</strong> ${task._missingProgress || ''}`
-                            : `⚠️ <strong>Blocchi incompleti</strong> — uno o più blocchi (LiveLearn, Val.Docente) mancano per <strong>${missingStudents.length} alunno/i</strong>: ${missingStudents.map(r=>r.nome).join(', ')}`
+                            : task.listaOnly && !task.valDocente && !task.classroomBlock
+                              ? `📝 <strong>Valutazioni da generare</strong> — voti calcolati, testi non ancora scritti (${missingStudents.length} alunni). Scegli l'AI nel menu qui sopra e poi premi <em>Rigenera tutti</em> (o <em>Rigenera mancanti</em>); puoi anche correggere i voti nella tabella e importare solo quelli.`
+                              : `⚠️ <strong>Blocchi incompleti</strong> — uno o più blocchi (LiveLearn, Val.Docente) mancano per <strong>${missingStudents.length} alunno/i</strong>: ${missingStudents.map(r=>r.nome).join(', ')}`
                         }<br>
                         <div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap;">
                             <button class="agent-btn-edit" style="font-size:11px;padding:4px 12px;background:#e65100;color:white;border-color:#e65100;" ${isMissingProcessing?'disabled':''} onclick="agentRegenerateMissing('${_jq(task.id)}')">&#x26A1; Rigenera mancanti (${missingStudents.length})</button>
@@ -30163,6 +30175,7 @@ ${sectionInstr}`;
                         if (stuckMs > 5 * 60 * 1000) {
                             console.log(`[Agente] ${tid}: bloccata in pending da ${Math.round(stuckMs/60000)}min — rigenero`);
                             await _agentRefreshTaskResponses(existing, db);
+                            existing._listaOnly = true;
                             await agentTaskValScritta(existing);
                             agentSaveTasks(agentTasks);
                         }
@@ -30173,6 +30186,7 @@ ${sectionInstr}`;
                             existing.status = 'pending'; existing.pendingAt = new Date().toISOString();
                             agentSaveTasks(agentTasks);
                             await _agentRefreshTaskResponses(existing, db);
+                            existing._listaOnly = true;
                             await agentTaskValScritta(existing);
                             agentSaveTasks(agentTasks);
                         } else { existing.status = 'failed'; agentSaveTasks(agentTasks); }
@@ -30266,7 +30280,7 @@ ${sectionInstr}`;
                                 }
                                 return Math.abs(currentPct - (r.pct || 0)) > 1;
                             });
-                            const _contentMissing = !existing.valDocente && !existing.classroomBlock;
+                            const _contentMissing = !existing.valDocente && !existing.classroomBlock && !existing.listaOnly && !existing.manuale && !Object.keys(existing.studentAnalysis || {}).length;
                             if (_contentMissing && (existing.generatedAt || existing.content)) {
                                 // Già generata una volta (testo senza sezioni riconosciute o perso per
                                 // memoria piena): NON si rigenera da sola a ogni controllo periodico,
@@ -30281,6 +30295,7 @@ ${sectionInstr}`;
                                 existing.status = 'pending'; existing.pendingAt = new Date().toISOString();
                                 agentSaveTasks(agentTasks);
                                 await _agentRefreshTaskResponses(existing, db);
+                                existing._listaOnly = true;
                                 await agentTaskValScritta(existing);
                                 agentSaveTasks(agentTasks);
                             } else if (hasChange) {
@@ -30451,7 +30466,7 @@ ${sectionInstr}`;
                     createdAt: new Date().toISOString()
                 };
                 agentTasks.push(task);
-                if (!_recSuperfluoReason) await agentTaskValScritta(task);
+                if (!_recSuperfluoReason) { task._listaOnly = true; await agentTaskValScritta(task); }
                 agentSaveTasks(agentTasks);
             }
         }
@@ -30563,6 +30578,7 @@ ${sectionInstr}`;
             console.log(`[Agente] ✅ Tutti i blocchi generati (raw: ${raw.length} chars, provider: ${task.aiProvider})`);
         }
         task.importData     = results;
+        delete task.listaOnly;
 
         // Parsifica valDocente in mappa per-alunno usando header "--- ALUNNO: Nome ---"
         // con matching normalizzato per gestire inversione nome/cognome dell'AI
@@ -31003,9 +31019,24 @@ ${AGENT_VS_DOC_INSTR}`;
             return;
         }
         delete task._forceAuto;
+        // Scoperta automatica: solo la lista con voti e dati. I testi (valutazione docente e
+        // feedback) li genera il docente, scegliendo l'AI nel menu della scheda.
+        if (task._listaOnly) {
+            delete task._listaOnly;
+            task.importData = results;
+            task.studentAnalysis  = task.studentAnalysis  || {};
+            task.studentClassroom = task.studentClassroom || {};
+            task.studentArgo      = task.studentArgo      || {};
+            task.listaOnly = true;
+            delete task.aiProvider;
+            task.error = null;
+            task.status = 'ready';
+            return;
+        }
         try {
             const raw = await agentCallAI(prompt, task, true);
             _agentApplyValScrittaRaw(task, raw, results);
+            delete task.listaOnly;
         } catch(e) {
             task.status = 'error'; task.error = 'Generazione AI: ' + e.message;
         }
@@ -33306,6 +33337,10 @@ ${base}`, task, true);
         r.votoValue  = v;
         r.votoLabel  = String(v);
         r.votoManual = true;   // ← il ricalcolo all'approvazione NON deve sovrascrivere una correzione manuale
+        // Tabella riepilogo e scheda dell'alunno mostrano lo stesso voto
+        document.querySelectorAll('input[data-vsvoto]').forEach(inp => {
+            if (inp.dataset.vsvoto === encodeURIComponent(taskId + '|' + nome)) inp.value = v;
+        });
         agentSaveTasks(agentTasks);
     }
 
