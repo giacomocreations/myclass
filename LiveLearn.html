@@ -1299,7 +1299,7 @@ const CONFIG = {
       <div class="progress-bar" style="width:160px;margin-bottom:0;height:7px;"><div class="progress-fill" id="teacher-q-progress" style="width:0%"></div></div>
     </div>
     <div class="flex gap-8">
-      <label id="tour-auto-wrap" style="display:none;align-items:center;gap:6px;font-size:13px;font-weight:600;cursor:pointer;" title="Quando tutti i giocatori in gara hanno inviato la risposta (o il tempo è scaduto) si passa da soli alla domanda dopo; a fine turno si chiude il turno. Il turno successivo lo fai partire tu."><input type="checkbox" id="tour-auto" checked onchange="_tourSetAuto(this.checked)"> ⏩ Avanti da solo</label>
+      <label id="tour-auto-wrap" style="display:none;align-items:center;gap:6px;font-size:13px;font-weight:600;cursor:pointer;" title="Quando tutti i giocatori in gara hanno inviato la risposta (o il tempo è scaduto) si passa da soli alla domanda dopo; a fine turno si chiude il turno. Il turno successivo lo fai partire tu. Con domande diverse per ogni coppia, la coppia che ha finito vede la soluzione e passa subito alla sua domanda dopo, senza aspettare le altre."><input type="checkbox" id="tour-auto" checked onchange="_tourSetAuto(this.checked)"> ⏩ Avanti da solo</label>
       <button class="btn btn-sm" id="btn-hint-unlock" onclick="_hintUnlock()" style="display:none;" title="Di solito si sblocca da solo quando tutti hanno scritto una risposta">💡 Sblocca l'aiuto</button>
       <button class="btn btn-sm" id="btn-tour-board" onclick="_tourOpenBoard()" style="display:none;">🏆 Tabellone</button>
       <button class="btn btn-sm" id="btn-sol-board" onclick="_solOpen()" style="display:none;" title="Pagina per la LIM: domanda, risposte in diretta e soluzione">📺 Soluzioni</button>
@@ -7960,10 +7960,16 @@ async function _tourFixSession(code) {
   finally { delete _tourFixBusy[code]; }
 }
 
-// Punti di un alunno nelle domande del turno r; ms = tempo speso sulle risposte giuste
+// Punti di un alunno nelle domande del turno r; ms = tempo speso sulle risposte giuste.
+// Le risposte si correggono sulla versione dell'alunno (PEI, DSA…): le versioni di un
+// torneo hanno le domande allo stesso posto dell'originale, più semplici.
+function _tourStudentQs(resp, key) {
+  try { return getStudentAssignedQuestions(key, resp?.name || key, resp?.aliasOf, resp?.studentVersion, null, resp?.answers); }
+  catch(e) { return S.liveActivity?.questions || []; }
+}
 function _tourScore(resp, r, t, key) {
   if (!resp || resp.removed) return { pts: -1, ms: 0 };
-  const qs = S.liveActivity?.questions || [], ans = fbArr(resp.answers), times = fbArr(resp.tourMs), hints = fbArr(resp.tourHint);
+  const qs = _tourStudentQs(resp, key), ans = fbArr(resp.answers), times = fbArr(resp.tourMs), hints = fbArr(resp.tourHint);
   const [s, e] = t.ranges[r];
   let pts = 0, ms = 0;
   for (let x = s; x <= e; x++) {
@@ -7997,6 +8003,7 @@ async function _tourCloseRound() {
   const ms = t.rounds[r];
   ms.forEach(m => { m.w = _tourDecide(m, r, t, resp); });
   t.closed = r;
+  _tourFastClear();
   if (ms.length === 1) t.champ = ms[0].w;
   else {
     const next = [];
@@ -8031,6 +8038,7 @@ async function _tourBeforeNext() {
       : t.ranges.map(([s, e], r) => '• ' + _tourRoundName(r, nR) + ': domande ' + (s + 1) + (e > s ? '–' + (e + 1) : '')).join('\n');
     if (!confirm('🏆 Torneo con ' + keys.length + ' alunni, ' + nR + ' turni:\n\n' + plan + '\n\nChi entra da adesso gioca fuori tabellone. Iniziare?')) return true;
     S._tour = t;
+    _tourFastClear();
     await _tourSave();
     // Chi gioca i preliminari (solo se qualcuno passa il turno): serve alla rotazione dei prossimi tornei
     const prelim = {};
@@ -8073,9 +8081,11 @@ function _tourSetAuto(on) {
 }
 function _tourAutoCheck() {
   const t = S._tour, cur = S.teacherCurrentQ;
-  if (!S._tourAuto || !t || t.champ || t.closed >= t.cur || S._tourAdvancing || !S.liveIsActive) return;
+  if (!S._tourAuto || !t || t.champ || t.closed >= t.cur || !S.liveIsActive) return;
   const [s, e] = t.ranges[t.cur];
   if (cur < s || cur > e) return;
+  _tourFastCheck(cur, e);
+  if (S._tourAdvancing) return;
   const go = delay => {
     S._tourAdvancing = true;
     setTimeout(async () => {
@@ -8097,6 +8107,66 @@ function _tourAutoCheck() {
     ready = timeUp || (allDone && S._hintOpenQ === cur && Date.now() - (S._hintAt || 0) > 10000);
   } else ready = allDone || timeUp;
   if (ready) go(1500);
+}
+
+// ── Corsia veloce (torneo con domande diverse per ogni coppia, con ⏩ Avanti da solo) ──
+// Quando i due alunni di una sfida hanno inviato (o è scaduto il loro tempo) vedono la
+// soluzione e passano alla loro domanda dopo, senza aspettare le altre coppie. Il docente
+// scrive control/<codice>/tourFast/<alunno> = { q: posto, reveal: posto, hint: posto };
+// l'alunno usa il posto più avanti tra questo e currentQ. Arrivati all'ultima domanda del
+// turno si aspetta che finiscano tutti: il turno si chiude come sempre.
+S._tourFast = {};
+function _tourFastClear() {
+  S._tourFast = {};
+  if (S.liveCode) db.ref('livelearn/control/' + S.liveCode + '/tourFast').remove().catch(() => {});
+}
+function _tourFastCheck(cur, e) {
+  const t = S._tour, resp = S._liveResp || {}, now = Date.now();
+  if (!t || !t.pq || !S._tourAuto) return;
+  const qs = S.liveActivity?.questions || [];
+  (t.rounds[t.cur] || []).forEach(m => {
+    if (!m || !m.a || !m.b) return;
+    const keys = [m.a, m.b].filter(k => resp[k] && !resp[k].removed);
+    if (!keys.length) return;
+    const id = m.a + '|' + m.b, f = S._tourFast[id] || (S._tourFast[id] = { slot: -1 });
+    const eff = Math.max(cur, f.slot);
+    if (eff > e) return;
+    // Alla domanda di tutti, se la soluzione l'ha già mostrata il docente, decide lui
+    if (eff === cur && S._revealQ === cur) return;
+    const write = o => {
+      const v = { q: eff, reveal: f.reveal === eff ? eff : null, hint: f.hint === eff ? eff : null };
+      Object.assign(v, o || {});
+      const upd = {}; keys.forEach(k => { upd[k] = v; });
+      db.ref('livelearn/control/' + S.liveCode + '/tourFast').update(upd).catch(err => console.warn('[torneo] corsia veloce:', err.message));
+    };
+    // Soluzione già vista: dopo qualche secondo la domanda dopo (all'ultima si aspettano gli altri)
+    if (f.reveal === eff) {
+      if (eff < e && now - (f.revealAt || 0) > _TOUR_REVEAL_MS) {
+        f.slot = eff + 1; f.at = now; f.reveal = null; f.hint = null;
+        const upd = {}; keys.forEach(k => { upd[k] = { q: eff + 1, reveal: null, hint: null }; });
+        db.ref('livelearn/control/' + S.liveCode + '/tourFast').update(upd).catch(err => console.warn('[torneo] corsia veloce:', err.message));
+      }
+      return;
+    }
+    const done = keys.every(k => fbArr(resp[k].tourDone)[_tourQ(t, k, eff)] === true);
+    const start = f.slot === eff ? Math.max(f.at || 0, eff === cur ? (S._qStartAt || 0) : 0) : (S._qStartAt || now);
+    const timeUp = S.liveTimer > 0 && now - start > (S.liveTimer + 1.5) * 1000;
+    // Alla domanda di tutti la coppia va avanti da sola solo se ha finito (il tempo
+    // scaduto per tutti lo gestisce il controllo normale)
+    if (eff === cur && !done) return;
+    const q = qs[_tourQ(t, keys[0], eff)];
+    let ready;
+    if (q && q.lockedHint) {
+      // Aiuto bloccato: quando hanno inviato tutti e due si apre l'aiuto della coppia,
+      // poi si va avanti dopo 10 secondi (o col tempo scaduto), come per tutta la classe
+      const hintAt = eff === cur && S._hintOpenQ === cur ? S._hintAt : f.hint === eff ? f.hintAt : null;
+      if (done && hintAt == null) { f.slot = Math.max(f.slot, eff); f.hint = eff; f.hintAt = now; write({ hint: eff }); return; }
+      ready = timeUp || (done && hintAt != null && now - hintAt > 10000);
+    } else ready = done || timeUp;
+    if (!ready) return;
+    f.slot = Math.max(f.slot, eff); f.at = f.at || now; f.reveal = eff; f.revealAt = now;
+    write({ reveal: eff });
+  });
 }
 
 // ── Risposta dopo ogni domanda ──
@@ -8131,9 +8201,9 @@ function _tourRevealHTML(cur) {
   (t.rounds[t.cur] || []).forEach(m => [m.a, m.b].forEach(k => { if (k) pl.push(k); }));
   const ok = [], ko = [];
   pl.forEach(k => {
-    const i = _tourQ(t, k, cur), a = fbArr(resp[k]?.answers)[i];
+    const i = _tourQ(t, k, cur), a = fbArr(resp[k]?.answers)[i], qk = _tourStudentQs(resp[k], k);
     let good = false;
-    try { good = a != null && !!qs[i] && _earnedFrom(evaluateAnswer(qs[i], a)) > 0; } catch(e) {}
+    try { good = a != null && !!qk[i] && _earnedFrom(evaluateAnswer(qk[i], a)) > 0; } catch(e) {}
     (good ? ok : ko).push(esc(t.names[k] || k) + (good && fbArr(resp[k]?.tourHint)[i] ? ' (½)' : ''));
   });
   // Domande diverse per ogni coppia: la soluzione la vede ognuno sul suo schermo
@@ -8231,7 +8301,7 @@ function _tourRenderBoard() {
     '<div class="flex gap-8"><button class="btn" onclick="_tourFont(-1)" title="Testo più piccolo">A−</button>' +
     '<span style="align-self:center;font-weight:800;min-width:46px;text-align:center;">' + Math.round(_TOUR_FS[S._tourFsI] * 100) + '%</span>' +
     '<button class="btn" onclick="_tourFont(1)" title="Testo più grande">A+</button>' +
-    '<button class="btn" onclick="_tourSetAuto(' + !S._tourAuto + ')" title="Avanza da solo quando tutti hanno inviato o il tempo è scaduto">⏩ Avanti da solo: ' + (S._tourAuto ? 'sì' : 'no') + '</button>' +
+    '<button class="btn" onclick="_tourSetAuto(' + !S._tourAuto + ')" title="Avanza da solo quando tutti hanno inviato o il tempo è scaduto; con domande diverse per ogni coppia, ogni coppia che ha finito va avanti da sola">⏩ Avanti da solo: ' + (S._tourAuto ? 'sì' : 'no') + '</button>' +
     '<button class="btn btn-primary" onclick="teacherNextQ()">' + esc(btnNext ? btnNext.textContent : '▶') + '</button>' +
     '<button class="btn" onclick="_tourCloseBoard()">✕ Nascondi</button></div></div>' +
     (live && S._revealQ === S.teacherCurrentQ ? _tourRevealHTML(S.teacherCurrentQ) : '') +
@@ -8630,7 +8700,7 @@ function _lockedHintHTML(q, i) {
   if (!q.lockedHint || S.sessionMode !== 'teacher') return '';
   let inner;
   if (S._tourHint && S._tourHint[i]) inner = '<p style="font-size:16px;font-weight:800;color:#4c2fc0;letter-spacing:1px;margin:0;">💡 ' + esc(q.lockedHint) + '</p>';
-  else if (S._hintOpenQ === _tqSlot(i) && !S._timeUp) inner = '<button type="button" class="btn btn-sm" onclick="_useLockedHint(' + i + ')">💡 Mostra l\'aiuto' + (S.sessionTournament ? ' (la risposta varrà ½ punto)' : '') + '</button>';
+  else if (_hintOpenFor(_tqSlot(i)) && !S._timeUp) inner = '<button type="button" class="btn btn-sm" onclick="_useLockedHint(' + i + ')">💡 Mostra l\'aiuto' + (S.sessionTournament ? ' (la risposta varrà ½ punto)' : '') + '</button>';
   else inner = '<button type="button" class="btn btn-sm" disabled>🔒 Aiuto: si sblocca quando tutti hanno provato a rispondere</button>';
   return '<div id="lh-box" style="margin:16px 0 0;">' + inner + '</div>';
 }
@@ -8639,7 +8709,7 @@ function _lhRefresh() {
   if (box && q) box.outerHTML = _lockedHintHTML(q, S.qIndex);
 }
 function _useLockedHint(i) {
-  if (S._hintOpenQ !== _tqSlot(i) || S._timeUp) return;
+  if (!_hintOpenFor(_tqSlot(i)) || S._timeUp) return;
   S._tourHint = S._tourHint || {};
   S._tourHint[i] = true;
   // Chi aveva già inviato può correggere e inviare di nuovo
@@ -9025,7 +9095,7 @@ function _tourRevealListen() {
 }
 function _tourStudentReveal() {
   const i = S.qIndex;
-  if (S.sessionMode !== 'teacher' || S._revealOpenQ == null || S._revealOpenQ !== _tqSlot(i) || !S.activity) return;
+  if (S.sessionMode !== 'teacher' || !_revealOpenFor(_tqSlot(i)) || !S.activity) return;
   const q = S.activity.questions[i], fb = document.getElementById('s-feedback-area');
   if (!q || !fb) return;
   if (!S.sessionTournament) { _solStudentReveal(q, i, fb); return; }
@@ -12440,6 +12510,7 @@ async function studentEnter() {
   S._tourMs = null; S._tourAns = null; S._tourShownAt = 0; S._tourHint = null; S._tourDone = null; S._hintOpenQ = null;
   if (S._tourStuOff) { S._tourStuOff(); S._tourStuOff = null; }
   if (S._hintOff) { S._hintOff(); S._hintOff = null; }
+  if (S._tourFastOff) { S._tourFastOff(); S._tourFastOff = null; } S._fast = null;
   if (S._audioOff) { S._audioOff(); S._audioOff = null; }
   if (S._revealOff) { S._revealOff(); S._revealOff = null; } S._revealOpenQ = null;
   // Ripetibili: assegnate con "Ripetibile" e tutte le esercitazioni
@@ -13533,6 +13604,7 @@ function listenForTeacherAdvance() {
   const ref = db.ref('livelearn/control/' + S.sessionCode + '/currentQ');
   S._tqRef = ref; S._ctlQ = null; S._tqLast = -1; S._tqEnded = false;
   if (S.sessionTournament) _tourStudentListen();
+  if (S.sessionTourPairs) _tourFastListen();
   _tourRevealListen();
   _hintStudentListen();
   _audioStudentListen();
@@ -13546,7 +13618,7 @@ function listenForTeacherAdvance() {
 // ogni coppia: currentQ è il posto nel turno e la domanda è quella della propria
 // sfida (_tourQ), quindi si aspetta il tabellone e si ricontrolla quando cambia.
 function _tqApply() {
-  const q = S._ctlQ;
+  let q = S._ctlQ;
   if (q === null || q === undefined || q < 0 || S._tqEnded) return;
   // La domanda la cambia il docente: senza "Avanti" la risposta mostrata (es. testo
   // libero) si salva qui, prima di passare alla domanda dopo o di consegnare
@@ -13559,6 +13631,7 @@ function _tqApply() {
   let i = q;
   if (S.sessionTourPairs) {
     if (!S._tourT || !S._tourT.pq) return;
+    q = _tqFastSlot(q);
     i = _tourQ(S._tourT, S.safeName, q);
     if (i < 0) return;
   }
@@ -13572,6 +13645,23 @@ function _tqApply() {
   _tourSendUI();
   _tourStudentReveal();
 }
+// Corsia veloce del torneo (control/<codice>/tourFast/<alunno>): la coppia che ha finito
+// va avanti da sola; il posto è il più avanti tra currentQ e il proprio
+function _tourFastListen() {
+  if (S._tourFastOff) return;
+  const ref = db.ref('livelearn/control/' + S.sessionCode + '/tourFast/' + S.safeName);
+  const h = ref.on('value', snap => {
+    S._fast = snap.val();
+    _tqApply(); _tourStudentReveal(); _lhRefresh();
+  });
+  S._tourFastOff = () => ref.off('value', h);
+}
+function _tqFastSlot(q) {
+  const f = S._fast;
+  return f && typeof f.q === 'number' && f.q > q && q >= 0 && q !== 999 ? f.q : q;
+}
+function _revealOpenFor(slot) { return S._revealOpenQ === slot || !!(S._fast && S._fast.reveal === slot); }
+function _hintOpenFor(slot) { return S._hintOpenQ === slot || !!(S._fast && S._fast.hint === slot); }
 // Valore di control/currentQ (e quindi di hintQ e revealQ) per la domanda i
 function _tqSlot(i) {
   return S._slotOf && S._slotOf[i] != null ? S._slotOf[i] : i;
