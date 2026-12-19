@@ -2540,17 +2540,26 @@
                       <div style="margin-bottom:8px;position:relative;">
                         <button type="button" id="mc-risorsa-btn" onclick="mcToggleRisorsePanel()"
                           style="padding:5px 12px;border-radius:8px;border:1.5px dashed #c4b5fd;background:#faf5ff;color:#6c47ff;cursor:pointer;font-size:12px;font-weight:600;font-family:inherit;display:flex;align-items:center;gap:6px;">
-                          📎 <span id="mc-risorsa-label">Allega risorsa dall’archivio</span>
+                          📎 <span id="mc-risorsa-label">Allega risorse dall’archivio</span>
                         </button>
                         <div id="mc-risorsa-panel" style="display:none;position:absolute;top:calc(100% + 4px);left:0;right:0;background:#fff;border:1px solid #c4b5fd;border-radius:10px;box-shadow:0 6px 20px rgba(108,71,255,.15);z-index:400;max-height:200px;overflow-y:auto;">
+                          <div style="padding:8px 10px;border-bottom:1px solid #f0edff;position:sticky;top:0;background:#fff;">
+                            <input id="mc-risorsa-filtro" type="text" placeholder="🔍 Cerca per titolo o tag..." oninput="mcRenderRisorseList()"
+                              style="width:100%;padding:6px 12px;border:1px solid #ddd;border-radius:20px;font-size:12px;box-sizing:border-box;">
+                          </div>
                           <div id="mc-risorsa-list"></div>
                         </div>
                       </div>
 
-                      <!-- URL (solo per link, o compilato dalla risorsa) -->
-                      <div id="mc-bacheca-url-row" style="display:none;margin-bottom:8px;">
-                        <input id="mc-bacheca-url" type="url" placeholder="https://…"
-                          style="width:100%;padding:8px 12px;border:1px solid #ddd;border-radius:8px;font-size:13px;font-family:inherit;box-sizing:border-box;">
+                      <!-- Link allegati (più di uno) -->
+                      <div id="mc-links-chips" style="display:none;flex-direction:column;gap:5px;margin-bottom:8px;"></div>
+
+                      <!-- URL manuale: si possono aggiungere più link -->
+                      <div id="mc-bacheca-url-row" style="display:none;margin-bottom:8px;gap:6px;">
+                        <input id="mc-bacheca-url" type="url" placeholder="https://… (premi Invio per aggiungerne altri)"
+                          onkeydown="if(event.key==='Enter'){event.preventDefault();mcAddManualLink();}"
+                          style="flex:1;min-width:0;padding:8px 12px;border:1px solid #ddd;border-radius:8px;font-size:13px;font-family:inherit;box-sizing:border-box;">
+                        <button type="button" onclick="mcAddManualLink()" style="padding:6px 12px;border-radius:8px;border:1.5px solid #6c47ff;background:#fff;color:#6c47ff;cursor:pointer;font-size:12px;font-weight:700;font-family:inherit;white-space:nowrap;">＋ Aggiungi link</button>
                       </div>
 
                       <!-- Destinatario + pin -->
@@ -21156,67 +21165,111 @@ ${blocco.regole ? blocco.regole + '\nQueste regole valgono per ciò che aggiungi
         .filter(s => s.key);   // senza codice non si invia niente
     }
 
-    let _mcRisorsaSelId = null;
+    // Link allegati al messaggio: [{url, titolo, id?}] (id = risorsa d'archivio)
+    let _mcLinks = [];
 
     function mcToggleRisorsePanel() {
       const panel = document.getElementById('mc-risorsa-panel');
-      const list  = document.getElementById('mc-risorsa-list');
       if (!panel) return;
       if (panel.style.display !== 'none') { panel.style.display = 'none'; return; }
-      const risorse = (data.risorseLezioni || []);
-      const TIPS = {video:'🎬',esercizio:'📝',gioco:'🎮',audio:'🔊',documento:'📄',altro:'🔗'};
-      list.innerHTML = '';
-      if (!risorse.length) {
-        const empty = document.createElement('div');
-        empty.style.cssText = 'padding:12px;font-size:12px;color:#888;';
-        empty.textContent = 'Nessuna risorsa in archivio. Aggiungile dal tab Risorse.';
-        list.appendChild(empty);
-      } else {
-        const mkItem = (ico, lbl, tipo, cb) => {
-          const d = document.createElement('div');
-          d.style.cssText = 'display:flex;align-items:center;gap:8px;padding:8px 12px;cursor:pointer;font-size:12px;border-bottom:1px solid #f0edff;';
-          d.onmouseover = () => d.style.background = '#f8f7ff';
-          d.onmouseout  = () => d.style.background = '';
-          d.onclick = cb;
-          const s1 = document.createElement('span'); s1.textContent = ico;
-          const s2 = document.createElement('span'); s2.style.cssText = 'flex:1;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;'; s2.textContent = lbl;
-          const s3 = document.createElement('span'); s3.style.cssText = 'font-size:10px;color:#aaa;flex-shrink:0;'; s3.textContent = tipo;
-          d.appendChild(s1); d.appendChild(s2); d.appendChild(s3);
-          return d;
-        };
-        const noneItem = mkItem('✕', 'Nessuna risorsa', '', () => mcSelRisorsa(null));
-        noneItem.style.color = '#888';
-        list.appendChild(noneItem);
-        risorse.forEach(r => list.appendChild(mkItem(TIPS[r.tipo] || '🔗', r.titolo, r.tipo || 'link', () => mcSelRisorsa(r))));
-      }
+      const f = document.getElementById('mc-risorsa-filtro');
+      if (f) f.value = '';
+      mcRenderRisorseList();
       panel.style.display = 'block';
       setTimeout(() => {
-        const close = e => { if (!panel.contains(e.target) && e.target.id !== 'mc-risorsa-btn') { panel.style.display = 'none'; document.removeEventListener('click', close); } };
+        f?.focus();
+        const close = e => { if (!panel.contains(e.target) && !e.target.closest('#mc-risorsa-btn') && !e.target.closest('#mc-links-chips')) { panel.style.display = 'none'; document.removeEventListener('click', close); } };
         document.addEventListener('click', close);
       }, 0);
     }
 
-    function mcSelRisorsa(r) {
-      const panel  = document.getElementById('mc-risorsa-panel');
-      if (panel) panel.style.display = 'none';
-      const label  = document.getElementById('mc-risorsa-label');
-      const urlRow = document.getElementById('mc-bacheca-url-row');
-      const urlInp = document.getElementById('mc-bacheca-url');
-      if (!r) {
-        _mcRisorsaSelId = null;
-        if (label) label.textContent = 'Allega risorsa dall’archivio';
-        if (urlRow && _mcBachecaType !== 'link') urlRow.style.display = 'none';
-        if (urlInp) urlInp.value = '';
+    // Elenco risorse con ricerca per titolo o tag (come nella finestra lezione);
+    // il pannello resta aperto: clic = aggiunge/toglie il link
+    function mcRenderRisorseList() {
+      const list = document.getElementById('mc-risorsa-list');
+      if (!list) return;
+      const TIPS = {video:'🎬',esercizio:'📝',gioco:'🎮',audio:'🔊',documento:'📄',altro:'🔗'};
+      const all = (data.risorseLezioni || []);
+      const q = (document.getElementById('mc-risorsa-filtro')?.value || '').trim().toLowerCase();
+      const risorse = q ? all.filter(r =>
+        (r.titolo||'').toLowerCase().includes(q) ||
+        (r.url||'').toLowerCase().includes(q) ||
+        (r.tags||[]).some(t => (t||'').toLowerCase().includes(q))) : all;
+      list.innerHTML = '';
+      if (!risorse.length) {
+        const empty = document.createElement('div');
+        empty.style.cssText = 'padding:12px;font-size:12px;color:#888;';
+        empty.textContent = all.length ? 'Nessuna risorsa trovata con questo filtro.' : 'Nessuna risorsa in archivio. Aggiungile dal tab Risorse.';
+        list.appendChild(empty);
         return;
       }
-      const TIPS = {video:'🎬',esercizio:'📝',gioco:'🎮',audio:'🔊',documento:'📄',altro:'🔗'};
-      _mcRisorsaSelId = r.id;
-      if (label) label.textContent = (TIPS[r.tipo] || '🔗') + ' ' + r.titolo;
-      if (urlRow) urlRow.style.display = 'block';
-      if (urlInp) urlInp.value = r.url;
-      const ta = document.getElementById('mc-bacheca-text');
-      if (ta && !ta.textContent.trim()) ta.textContent = r.titolo;
+      risorse.forEach(r => {
+        const sel = _mcLinks.some(l => l.id === r.id);
+        const d = document.createElement('div');
+        d.style.cssText = 'display:flex;align-items:center;gap:8px;padding:8px 12px;cursor:pointer;font-size:12px;border-bottom:1px solid #f0edff;' + (sel ? 'background:#f5f3ff;' : '');
+        d.onclick = () => { mcToggleRisorsaLink(r); mcRenderRisorseList(); };
+        const s0 = document.createElement('span'); s0.textContent = sel ? '☑' : '☐'; s0.style.cssText = 'color:#6c47ff;font-size:14px;';
+        const s1 = document.createElement('span'); s1.textContent = TIPS[r.tipo] || '🔗';
+        const s2 = document.createElement('span'); s2.style.cssText = 'flex:1;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;'; s2.textContent = r.titolo;
+        const s3 = document.createElement('span'); s3.style.cssText = 'font-size:10px;color:#aaa;flex-shrink:0;'; s3.textContent = r.tipo || 'link';
+        [s0,s1,s2,s3].forEach(x => d.appendChild(x));
+        list.appendChild(d);
+      });
+    }
+
+    function mcToggleRisorsaLink(r) {
+      const i = _mcLinks.findIndex(l => l.id === r.id);
+      if (i >= 0) _mcLinks.splice(i, 1);
+      else {
+        _mcLinks.push({ id: r.id, url: r.url, titolo: r.titolo });
+        const ta = document.getElementById('mc-bacheca-text');
+        if (ta && !ta.textContent.trim() && _mcLinks.length === 1) ta.textContent = r.titolo;
+        if (_mcBachecaType === 'msg') mcBachecaSetType('link');
+      }
+      mcRenderLinkChips();
+    }
+
+    function mcAddManualLink() {
+      const inp = document.getElementById('mc-bacheca-url');
+      let u = (inp?.value || '').trim();
+      if (!u) return;
+      if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
+      if (!_mcLinks.some(l => l.url === u)) _mcLinks.push({ url: u, titolo: '' });
       if (_mcBachecaType === 'msg') mcBachecaSetType('link');
+      inp.value = '';
+      mcRenderLinkChips();
+      inp.focus();
+    }
+
+    function mcRemoveLink(i) { _mcLinks.splice(i, 1); mcRenderLinkChips(); }
+
+    function mcRenderLinkChips() {
+      const box = document.getElementById('mc-links-chips');
+      const label = document.getElementById('mc-risorsa-label');
+      if (label) label.textContent = _mcLinks.length ? '📎 ' + _mcLinks.length + (_mcLinks.length === 1 ? ' link allegato — aggiungi altro' : ' link allegati — aggiungi altro') : 'Allega risorse dall’archivio';
+      if (!box) return;
+      box.innerHTML = '';
+      box.style.display = _mcLinks.length ? 'flex' : 'none';
+      _mcLinks.forEach((l, i) => {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;align-items:center;gap:8px;padding:5px 10px;background:#f5f3ff;border:1px solid #ddd6fe;border-radius:8px;font-size:12px;';
+        const t = document.createElement('span');
+        t.style.cssText = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;color:#3C3489;';
+        t.textContent = '🔗 ' + (l.titolo || l.url); t.title = l.url;
+        const x = document.createElement('button');
+        x.type = 'button'; x.textContent = '✕'; x.title = 'Rimuovi';
+        x.style.cssText = 'border:none;background:none;color:#dc2626;cursor:pointer;font-size:13px;font-weight:700;';
+        x.onclick = () => mcRemoveLink(i);
+        row.appendChild(t); row.appendChild(x); box.appendChild(row);
+      });
+      const urlRow = document.getElementById('mc-bacheca-url-row');
+      if (urlRow) urlRow.style.display = (_mcBachecaType === 'link' || _mcLinks.length) ? 'flex' : 'none';
+    }
+
+    // compatibilità: richiamata altrove per azzerare l'allegato
+    function mcSelRisorsa(r) {
+      if (!r) { _mcLinks = []; mcRenderLinkChips(); return; }
+      if (!_mcLinks.some(l => l.id === r.id)) mcToggleRisorsaLink(r);
     }
 
     function mcBachecaSetType(t) {
@@ -21228,7 +21281,7 @@ ${blocco.regole ? blocco.regole + '\nQueste regole valgono per ciò che aggiungi
         if (k === t) { btn.style.background = colors[k]; btn.style.color = '#fff'; btn.style.borderColor = colors[k]; }
         else { btn.style.background = 'white'; btn.style.color = ''; btn.style.borderColor = '#ddd'; }
       });
-      document.getElementById('mc-bacheca-url-row').style.display = t === 'link' ? 'block' : 'none';
+      document.getElementById('mc-bacheca-url-row').style.display = (t === 'link' || _mcLinks.length) ? 'flex' : 'none';
       const placeholders = { msg:'Scrivi il messaggio…', link:'Descrizione del link…', hw:'Compiti assegnati…', alert:'Avviso importante…' };
       document.getElementById('mc-bacheca-text').setAttribute('data-placeholder', placeholders[t]);
     }
@@ -21281,7 +21334,10 @@ ${blocco.regole ? blocco.regole + '\nQueste regole valgono per ciò che aggiungi
       // Testo plain (per notifiche push e compatibilità)
       const text = (rtEl ? rtEl.innerText : '').trim().replace(/\n{3,}/g, '\n\n');
       if (!text) { alert('Scrivi un messaggio.'); return; }
-      const url     = document.getElementById('mc-bacheca-url')?.value.trim() || null;
+      // un URL scritto ma non ancora "aggiunto" conta come link
+      mcAddManualLink();
+      const links   = _mcLinks.map(l => ({ url: l.url, ...(l.titolo ? { titolo: l.titolo } : {}) }));
+      const url     = links[0]?.url || null;
       const pinned  = document.getElementById('mc-bacheca-pinned').checked;
       const classId = _mcClassId();
       const status  = document.getElementById('mc-bacheca-status');
@@ -21300,6 +21356,8 @@ ${blocco.regole ? blocco.regole + '\nQueste regole valgono per ciò che aggiungi
           text,
           ...(hasRichText ? { htmlText } : {}),
           url:    url || null,
+          ...(links.length ? { links } : {}),
+          ...(links[0]?.titolo ? { linkTitle: links[0].titolo } : {}),
           pinned: pinned || null,
           ts:     Date.now()
         };
@@ -21514,7 +21572,7 @@ ${blocco.regole ? blocco.regole + '\nQueste regole valgono per ciò che aggiungi
             ${m.pianoCode ? `<div style="font-size:11px;color:#7c3aed;margin-bottom:6px;">Codice: <code style="font-weight:700;">${m.pianoCode}</code></div>` : ''}
             ${m.pianoText ? `<div style="font-size:12px;color:#3730a3;line-height:1.5;background:white;border-radius:6px;padding:8px;margin-bottom:8px;max-height:80px;overflow:hidden;">${m.pianoText.slice(0,200)}${m.pianoText.length>200?'…':''}</div>` : ''}
             ${m.url ? `<a href="${m.url}" target="_blank" style="display:inline-block;padding:7px 16px;background:#5b21b6;color:#fff;border-radius:8px;font-size:12px;font-weight:700;text-decoration:none;">▶ Apri in StudentApp</a>` : ''}
-          </div>` : (m.url ? `<a href="${m.url}" target="_blank" style="font-size:12px;color:${tm.color};word-break:break-all;margin-top:4px;display:block;">${m.url}</a>` : '');
+          </div>` : (m.url ? ((Array.isArray(m.links) && m.links.length ? m.links : [{url:m.url}]).map(l => `<a href="${_lessEsc(l.url)}" target="_blank" style="font-size:12px;color:${tm.color};word-break:break-all;margin-top:4px;display:block;">${_lessEsc(l.titolo || l.url)}</a>`).join('')) : '');
         // Messaggio dell'alunno in risposta a un messaggio di classe: citazione
         const quoted = (m.replyTo && byKey[m.replyTo] && byKey[m.replyTo] !== m) ? byKey[m.replyTo] : null;
         const quoteHtml = quoted ? `<div style="font-size:11px;color:#6b7280;border-left:2px solid #c4b5fd;padding:2px 8px;margin:2px 0 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">↪ in risposta a: ${_lessEsc(plain(quoted).slice(0,90))}</div>` : '';
