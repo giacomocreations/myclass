@@ -21594,6 +21594,7 @@ ${blocco.regole ? blocco.regole + '\nQueste regole valgono per ciò che aggiungi
               <div style="font-size:10px;color:#888;margin-bottom:2px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
                 <b style="color:${mine?'#6c47ff':'#047857'};">${mine ? 'Tu' : _lessEsc(stuName)}</b>
                 <span>${fmtTs(r.ts)}</span>${letto}
+                ${mine ? `<button onclick="mcEditMsg('${r._key}')" style="background:none;border:none;cursor:pointer;color:#6c47ff;font-size:12px;padding:0 2px;" title="Modifica questa risposta">✏️</button>` : ''}
                 <button onclick="mcBachecaDeleteMsg('${r._key}')" style="background:none;border:none;cursor:pointer;color:#ccc;font-size:12px;padding:0 2px;" title="Elimina questa risposta">🗑</button>
               </div>
               <div style="font-size:13px;color:#1e1b4b;line-height:1.45;">${rb}</div>
@@ -21637,6 +21638,7 @@ ${blocco.regole ? blocco.regole + '\nQueste regole valgono per ciò che aggiungi
               ${threadHtml}
               ${replyHtml}
             </div>
+            ${(m.from==='teacher' && m.type!=='piano' && m.type!=='avviso_quiz') ? `<button onclick="mcEditMsg('${m._key}')" style="background:none;border:none;cursor:pointer;color:#6c47ff;font-size:16px;flex-shrink:0;" title="Modifica (l'alunno lo vede aggiornato subito)">✏️</button>` : ''}
             <button onclick="mcBachecaDeleteMsg('${m._key}')" style="background:none;border:none;cursor:pointer;color:#ccc;font-size:16px;flex-shrink:0;" title="Elimina">🗑</button>
           </div>
         </div>`;
@@ -21682,6 +21684,84 @@ ${blocco.regole ? blocco.regole + '\nQueste regole valgono per ciò che aggiungi
       });
       await Promise.all(promises);
       await mcBachecaLoadMsgs();
+    }
+
+    // Modifica di un messaggio già pubblicato dal docente (con o senza link):
+    // scrive sullo stesso nodo, la StudentApp lo ascolta in tempo reale.
+    function mcEditMsg(key) {
+      const m = _msgAllMsgs.find(x => x._key === key);
+      if (!m) return;
+      const inp = 'width:100%;box-sizing:border-box;padding:8px 10px;border:1.5px solid #ddd;border-radius:8px;font-size:14px;font-family:inherit;';
+      const lab = 'display:block;font-size:11px;font-weight:700;color:#6c47ff;text-transform:uppercase;letter-spacing:.5px;margin:12px 0 4px;';
+      const links = Array.isArray(m.links) && m.links.length ? m.links : (m.url ? [{ url: m.url, titolo: m.linkTitle || '' }] : []);
+      const bodyHtml = m.htmlText ? _mcSanitizeHtml(m.htmlText) : _lessEsc(m.text || '').replace(/\n/g, '<br>');
+      const tb = 'padding:3px 9px;border-radius:5px;border:1px solid #ddd;background:#fff;cursor:pointer;font-size:13px;font-family:inherit;';
+      const html = `
+        <div id="msgEditOverlay" onclick="if(event.target===this)_msgEditClose()"
+          style="position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px;">
+          <div style="background:#fff;border-radius:16px;max-width:620px;width:100%;max-height:90vh;overflow-y:auto;box-shadow:0 20px 60px rgba(0,0,0,.3);padding:20px;">
+            <div style="font-size:17px;font-weight:700;color:#1e1b4b;">✏️ Modifica messaggio</div>
+            <div style="font-size:12px;color:#888;margin-top:2px;">${_lessEsc(m._destName || (m.visibility==='private' ? 'Solo per studente' : 'Tutta la classe'))} — le modifiche compaiono subito nella StudentApp.</div>
+            <label style="${lab}">Testo</label>
+            <div style="display:flex;gap:4px;margin-bottom:4px;">
+              <button type="button" onclick="document.getElementById('me-text').focus();document.execCommand('bold')" style="${tb}font-weight:900;">B</button>
+              <button type="button" onclick="document.getElementById('me-text').focus();document.execCommand('italic')" style="${tb}font-style:italic;">i</button>
+              <button type="button" onclick="document.getElementById('me-text').focus();document.execCommand('underline')" style="${tb}text-decoration:underline;">u</button>
+            </div>
+            <div id="me-text" contenteditable="true" style="${inp}min-height:110px;line-height:1.5;outline:none;word-break:break-word;">${bodyHtml}</div>
+            <label style="${lab}">Link (uno per riga, facoltativi)</label>
+            <textarea id="me-links" rows="4" placeholder="https://…" style="${inp}">${_lessEsc(links.map(l => l.url).join('\n'))}</textarea>
+            <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:18px;">
+              <button onclick="_msgEditClose()" style="background:#f3f4f6;color:#444;border:none;border-radius:8px;padding:8px 16px;font-size:13px;font-weight:600;cursor:pointer;">Annulla</button>
+              <button id="me-save" onclick="mcSaveMsg('${_jq(key)}')" style="background:#6c47ff;color:#fff;border:none;border-radius:8px;padding:8px 18px;font-size:13px;font-weight:700;cursor:pointer;">💾 Salva</button>
+            </div>
+          </div>
+        </div>`;
+      _msgEditClose();
+      document.body.insertAdjacentHTML('beforeend', html);
+    }
+
+    function _msgEditClose() { document.getElementById('msgEditOverlay')?.remove(); }
+
+    async function mcSaveMsg(key) {
+      const m = _msgAllMsgs.find(x => x._key === key);
+      if (!m) return;
+      const el = document.getElementById('me-text');
+      const htmlText = _mcSanitizeHtml(el.innerHTML);
+      const text = el.innerText.trim().replace(/\n{3,}/g, '\n\n');
+      if (!text) { alert('Il messaggio non può essere vuoto.'); return; }
+      const hasRich = htmlText !== text && htmlText.replace(/<br\s*\/?>/gi,'').replace(/\s/g,'') !== text.replace(/\s/g,'');
+      const old = Array.isArray(m.links) && m.links.length ? m.links : (m.url ? [{ url: m.url, titolo: m.linkTitle || '' }] : []);
+      const links = [];
+      document.getElementById('me-links').value.split('\n').map(x => x.trim()).filter(Boolean).forEach(u => {
+        if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
+        if (links.some(l => l.url === u)) return;
+        const prev = old.find(l => l.url === u);
+        links.push({ url: u, ...(prev?.titolo ? { titolo: prev.titolo } : {}) });
+      });
+      const upd = {
+        text,
+        htmlText: hasRich ? htmlText : null,
+        url: links[0]?.url || null,
+        links: links.length ? links : null,
+        linkTitle: links[0]?.titolo || null,
+        modificatoAt: Date.now()
+      };
+      // I messaggi con link stanno in "Materiale" sulla StudentApp
+      if (links.length && m.type === 'msg') upd.type = 'link';
+      const btn = document.getElementById('me-save');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ Salvo…'; }
+      try {
+        const base = m._code
+          ? 'livelearn/board_priv/' + _mcClassId() + '/' + m._code
+          : 'livelearn/board/' + _mcClassId();
+        await firebase.database().ref(base + '/' + key).update(upd);
+        _msgEditClose();
+        await mcBachecaLoadMsgs();
+      } catch (e) {
+        alert('Errore nel salvataggio: ' + e.message);
+        if (btn) { btn.disabled = false; btn.textContent = '💾 Salva'; }
+      }
     }
 
     async function mcBachecaDeleteMsg(key) {
