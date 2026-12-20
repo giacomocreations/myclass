@@ -5475,6 +5475,62 @@ function sZoom(dir) {
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _sZoomApply); else _sZoomApply();
 
+// ── Riquadri A−/A+ spostabili ─────────────────────────────────────────────
+// Mouse: tieni premuto il tasto sinistro e trascina. Touch: tocco prolungato,
+// poi trascina (uno scroll che parte dal riquadro non lo sposta). Posizione ricordata.
+function _llMakeDraggable(box, key) {
+  if (!box || box._llDrag) return;
+  box._llDrag = true;
+  const PK = key + '_pos';
+  const place = (l, t) => {
+    const w = box.offsetWidth, h = box.offsetHeight;
+    box.style.left = Math.max(0, Math.min(innerWidth - w, l)) + 'px';
+    box.style.top = Math.max(0, Math.min(innerHeight - h, t)) + 'px';
+    box.style.right = 'auto'; box.style.bottom = 'auto';
+  };
+  try { const sp = JSON.parse(localStorage.getItem(PK)); if (sp && isFinite(sp.x) && isFinite(sp.y)) place(sp.x * innerWidth, sp.y * innerHeight); } catch(e) {}
+  addEventListener('resize', () => { if (box.style.left && box.offsetWidth) place(box.offsetLeft, box.offsetTop); });
+  let drag = null, suppress = false;
+  box.style.touchAction = 'manipulation';
+  box.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const r = box.getBoundingClientRect();
+    drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, ox: r.left, oy: r.top, touch: e.pointerType !== 'mouse', on: false, timer: null };
+    if (drag.touch) drag.timer = setTimeout(() => {
+      if (!drag) return;
+      drag.on = true; box.style.touchAction = 'none'; box.style.outline = '2px solid rgba(255,255,255,.7)';
+      try { box.setPointerCapture(drag.id); } catch(e) {}
+      try { navigator.vibrate && navigator.vibrate(15); } catch(e) {}
+    }, 450);
+  });
+  box.addEventListener('pointermove', e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
+    if (!drag.on) {
+      if (Math.abs(dx) + Math.abs(dy) < 5) return;
+      if (drag.touch) { clearTimeout(drag.timer); drag = null; return; }
+      drag.on = true; try { box.setPointerCapture(drag.id); } catch(e) {}
+    }
+    e.preventDefault();
+    place(drag.ox + dx, drag.oy + dy);
+  });
+  const end = e => {
+    if (!drag || (e && e.pointerId !== drag.id)) return;
+    clearTimeout(drag.timer);
+    const moved = drag.on; drag = null;
+    box.style.outline = ''; box.style.touchAction = 'manipulation';
+    if (moved) {
+      suppress = true; setTimeout(() => { suppress = false; }, 0);
+      try { localStorage.setItem(PK, JSON.stringify({ x: box.offsetLeft / innerWidth, y: box.offsetTop / innerHeight })); } catch(e) {}
+    }
+  };
+  box.addEventListener('pointerup', end);
+  box.addEventListener('pointercancel', end);
+  box.addEventListener('click', e => { if (suppress) { e.stopImmediatePropagation(); e.preventDefault(); } }, true);
+}
+function _sZoomDragInit() { _llMakeDraggable(document.getElementById('s-zoom'), 'll_student_zoom'); }
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _sZoomDragInit); else _sZoomDragInit();
+
 // ── A− / A+ in tutte le altre schermate (docente, ingresso, risultati…) ──
 // Come in English Drills (font-zoom.js): lo zoom va sul <body> e i pulsanti
 // stanno in <html>, fuori dal body, così restano fermi e non si ingrandiscono.
@@ -5503,6 +5559,7 @@ function _llZoomInit() {
     '<button type="button" class="lz-lbl" onclick="llZoom(0)" title="Torna al 100%">100%</button>' +
     '<button type="button" class="lz-plus" onclick="llZoom(1)" title="Ingrandisci il testo">A+</button>';
   document.documentElement.appendChild(box);
+  _llMakeDraggable(box, 'll_zoom');
   _llZoomApply();
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _llZoomInit); else _llZoomInit();
