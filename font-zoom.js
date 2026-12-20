@@ -58,8 +58,81 @@
     box.querySelector('.dz-minus').addEventListener('click', function (e) { step(-1, e); });
     box.querySelector('.dz-plus').addEventListener('click', function (e) { step(1, e); });
     lbl.addEventListener('click', function (e) { step(0, e); });
+    // Trascinamento: mouse = tieni premuto il tasto sinistro e muovi;
+    // touch (tablet/cellulare) = tocco prolungato, poi trascina.
+    // Posizione ricordata (in % dello schermo) e tenuta dentro lo schermo.
+    var PKEY = KEY + '_pos', win = doc.defaultView || window;
+    function clampPos(l, t) {
+      var w = box.offsetWidth, h = box.offsetHeight;
+      return [Math.max(0, Math.min(win.innerWidth - w, l)), Math.max(0, Math.min(win.innerHeight - h, t))];
+    }
+    function place(l, t) {
+      var c = clampPos(l, t);
+      box.style.left = c[0] + 'px'; box.style.top = c[1] + 'px';
+      box.style.right = 'auto'; box.style.bottom = 'auto';
+    }
+    try {
+      var sp = JSON.parse(localStorage.getItem(PKEY));
+      if (sp && isFinite(sp.x) && isFinite(sp.y)) {
+        doc.documentElement.appendChild(box);
+        place(sp.x * win.innerWidth, sp.y * win.innerHeight);
+      }
+    } catch (e) {}
+    win.addEventListener('resize', function () {
+      if (box.style.left) place(box.offsetLeft, box.offsetTop);
+    });
+    var drag = null, suppress = false;
+    box.style.touchAction = 'manipulation';
+    box.addEventListener('contextmenu', function (e) { if (drag) e.preventDefault(); });
+    box.addEventListener('pointerdown', function (e) {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      var r = box.getBoundingClientRect();
+      drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, ox: r.left, oy: r.top,
+               touch: e.pointerType !== 'mouse', on: false, timer: null };
+      if (drag.touch) {
+        drag.timer = setTimeout(function () {
+          if (!drag) return;
+          drag.on = true;
+          box.style.touchAction = 'none';
+          box.style.outline = '2px solid rgba(255,255,255,.7)';
+          try { box.setPointerCapture(drag.id); } catch (e2) {}
+          if (navigator.vibrate) try { navigator.vibrate(15); } catch (e3) {}
+        }, 450);
+      }
+    });
+    box.addEventListener('pointermove', function (e) {
+      if (!drag || e.pointerId !== drag.id) return;
+      var dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
+      if (!drag.on) {
+        if (Math.abs(dx) + Math.abs(dy) < 5) return;
+        if (drag.touch) { clearTimeout(drag.timer); drag = null; return; } // era uno scroll
+        drag.on = true;
+        try { box.setPointerCapture(drag.id); } catch (e2) {}
+      }
+      e.preventDefault();
+      place(drag.ox + dx, drag.oy + dy);
+    });
+    function end(e) {
+      if (!drag || (e && e.pointerId !== drag.id)) return;
+      clearTimeout(drag.timer);
+      var moved = drag.on;
+      drag = null;
+      box.style.outline = ''; box.style.touchAction = 'manipulation';
+      if (moved) {
+        suppress = true; setTimeout(function () { suppress = false; }, 0);
+        try {
+          localStorage.setItem(PKEY, JSON.stringify({ x: box.offsetLeft / win.innerWidth, y: box.offsetTop / win.innerHeight }));
+        } catch (e2) {}
+      }
+    }
+    box.addEventListener('pointerup', end);
+    box.addEventListener('pointercancel', end);
+    // Dopo un trascinamento il rilascio non deve contare come clic su A−/A+
+    box.addEventListener('click', function (e) {
+      if (suppress) { e.stopImmediatePropagation(); e.preventDefault(); }
+    }, true);
     // Fuori dal <body>: lo zoom non lo sposta né lo ingrandisce
-    doc.documentElement.appendChild(box);
+    if (!box.parentNode) doc.documentElement.appendChild(box);
     apply();
   }
 
