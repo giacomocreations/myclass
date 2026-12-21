@@ -977,7 +977,7 @@ function _resetStudentState(){
   S.sessions={}; S.myclass=null; S.summary=null;
   S.lessons=[]; S.feedback=[]; S.boardMsgs=[]; S.pianoMsgs=[];
   S._analisiRequest=null;
-  S.personalPlan=[]; S.recoverySessions={}; S._pianoSeen=new Set(); S._assignInfo={};
+  S.personalPlan=[]; S.recoverySessions={}; S._pianoSeen=new Set(); S._assignInfo={}; S._boardReady=false; S._assignCacheLoaded=false;
   S.autoval={}; S._autovalOff=false; S.selectedDate=null;
   S.qt=null; renderQuestTown();
   Object.keys(S.chartInstances).forEach(id=>destroyChart(id));
@@ -1308,8 +1308,16 @@ function setupRealtimeListeners(){
     renderBoard();
     // Gli avvisi delle attivita' assegnate finiscono anche tra i test da fare:
     // stato e consegna si rileggono, la sessione puo' essere stata chiusa.
-    S._assignInfo = {};
+    // Le info delle attività restano (da cache o dal giro precedente) così i
+    // compiti compaiono subito; si rileggono in background e si aggiornano.
+    S._boardReady = true;
+    if(!S._assignCacheLoaded){ S._assignCacheLoaded = true; _assignCacheLoad(); }
+    Object.keys(S._assignInfo||{}).forEach(c=>{
+      const v = S._assignInfo[c];
+      if(v && v!=='loading') _loadAssignInfo(c, true);
+    });
     renderCompiti();
+    _agendaRefreshSoon();
   };
 
   const _pubBase = 'livelearn/board/'+S.classId;
@@ -2011,12 +2019,14 @@ function renderAgendaEvents(dateStr){
     if(btnReset) btnReset.style.display = 'none';
     events = getUpcomingEvents(5);
   }
+  const _pend = _assignPending();
+  const _pendHtml = _pend ? '<div style="display:flex;align-items:center;gap:8px;padding:8px 10px;margin-bottom:8px;background:#f5f3ff;border-radius:10px;font-size:12px;color:#534AB7;font-weight:600"><div class="spinner" style="width:14px;height:14px;border-width:2px;margin:0"></div>Sto controllando i compiti e i test su LiveLearn…</div>' : '';
   if(!events.length){
-    list.innerHTML='<div style="text-align:center;padding:20px 0;font-size:13px;color:var(--muted)">Nessun evento in questa data</div>';
+    list.innerHTML = _pendHtml + (_pend ? '' : '<div style="text-align:center;padding:20px 0;font-size:13px;color:var(--muted)">Nessun evento in questa data</div>');
     return;
   }
   const _allLL = _assignedOpen();
-  list.innerHTML = events.map((e, idx)=>{
+  list.innerHTML = _pendHtml + events.map((e, idx)=>{
     const l = e.lesson;
     const isHwLike = e.type==='hw' || e.type==='ll';
     const borderC = e.type==='verifica'?'#E24B4A':e.type==='hw'?'#F59E0B':e.type==='ll'?'#6c47ff':'#9FE1CB';
@@ -2371,11 +2381,15 @@ async function _loadAssignInfo(code, refresh){
   const mark = refresh ? (S._assignInfo[code] = Object.assign({}, S._assignInfo[code])) : (S._assignInfo[code] = 'loading');
   let info = null;
   try {
-    const sess = (await db.ref('livelearn/sessions/'+code).get()).val();
+    // sessione e mia risposta si leggono insieme (prima una dopo l'altra)
+    const [sessSnap, r] = await Promise.all([
+      db.ref('livelearn/sessions/'+code).get(),
+      _leggiMiaRisposta(db, code, S.studentName, S.studentSafe).catch(()=>null)
+    ]);
+    const sess = sessSnap.val();
     if(sess){
       let done = false, started = false;
       try {
-        const r = await _leggiMiaRisposta(db, code, S.studentName, S.studentSafe);
         done = !!(r && r.submittedAt);
         // Iniziata ma non consegnata: almeno una risposta salvata
         started = !done && !!r && _haRisposte(r.answers);
@@ -2385,12 +2399,37 @@ async function _loadAssignInfo(code, refresh){
   } catch(e){ /* sessione non leggibile: non si mostra */ }
   if(S._assignInfo[code] !== mark) return; // bacheca cambiata nel frattempo
   S._assignInfo[code] = info;
+  _assignCacheSave();
   renderCompiti();
   // Le attività assegnate compaiono anche tra i compiti in Agenda
+  _agendaRefreshSoon();
+}
+function _agendaRefreshSoon(){
   clearTimeout(_loadAssignInfo._t);
   _loadAssignInfo._t = setTimeout(()=>{
     if(document.getElementById('scr-agenda')?.classList.contains('active')){ buildCal(); renderAgendaEvents(S.selectedDate||null); }
-  }, 150);
+  }, 40);
+}
+// Cache locale dello stato delle attività: all'apertura i compiti LiveLearn
+// compaiono subito (poi si aggiornano con i dati veri da Firebase).
+function _assignCacheKey(){ return 'll_assign_'+S.classId+'_'+S.code; }
+function _assignCacheLoad(){
+  try {
+    const c = JSON.parse(localStorage.getItem(_assignCacheKey())||'{}');
+    Object.keys(c).forEach(k=>{ if(S._assignInfo[k]===undefined && c[k] && c[k].status) S._assignInfo[k] = c[k]; });
+  } catch(e){}
+}
+function _assignCacheSave(){
+  try {
+    const o = {};
+    Object.keys(S._assignInfo).forEach(k=>{ const v=S._assignInfo[k]; if(v && v!=='loading' && v.status) o[k]=v; });
+    localStorage.setItem(_assignCacheKey(), JSON.stringify(o));
+  } catch(e){}
+}
+// Ci sono attività in bacheca di cui non si conosce ancora lo stato?
+function _assignPending(){
+  if(!S._boardReady) return true;
+  return (S.boardMsgs||[]).some(m=>m && m.type==='avviso_quiz' && m.sessionCode && (S._assignInfo[m.sessionCode]===undefined || S._assignInfo[m.sessionCode]==='loading'));
 }
 
 // ── PIANI PERSONALIZZATI SVOLTI ───────────────────────────────────────────
