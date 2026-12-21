@@ -977,7 +977,7 @@ function _resetStudentState(){
   S.sessions={}; S.myclass=null; S.summary=null;
   S.lessons=[]; S.feedback=[]; S.boardMsgs=[]; S.pianoMsgs=[];
   S._analisiRequest=null;
-  S.personalPlan=[]; S.recoverySessions={}; S._pianoSeen=new Set(); S._assignInfo={}; S._boardReady=false; S._assignCacheLoaded=false;
+  S.personalPlan=[]; S.recoverySessions={}; S._pianoSeen=new Set(); S._assignInfo={}; S._boardReady=false; S._assignCacheLoaded=false; S._popupSeen=null;
   S.autoval={}; S._autovalOff=false; S.selectedDate=null;
   S.qt=null; renderQuestTown();
   Object.keys(S.chartInstances).forEach(id=>destroyChart(id));
@@ -1305,6 +1305,7 @@ function setupRealtimeListeners(){
     if(document.getElementById('scr-piani')?.classList.contains('active')) renderPiani();
     const unread = _boardVisible(S.boardMsgs).filter(m=>!m.readBy?.[S.code]).length;
     document.getElementById('board-badge').style.display = unread>0?'block':'none';
+    _boardPopupCheck();
     renderBoard();
     // Gli avvisi delle attivita' assegnate finiscono anche tra i test da fare:
     // stato e consegna si rileggono, la sessione puo' essere stata chiusa.
@@ -4436,6 +4437,38 @@ function _boardVisible(msgs){
     seenUrl.add(k);
     return true;
   });
+}
+
+// ── POP-UP DI RICHIAMO: messaggi del docente non ancora letti ──────────────
+// Compare una volta per messaggio (a ogni apertura finché non lo si legge).
+function _boardPopupCheck(){
+  if(S.preview) return;
+  const seen = S._popupSeen || (S._popupSeen = new Set());
+  const fresh = _boardVisible(S.boardMsgs).filter(m=>
+    m._key && m.from!=='student' && !_boardIsMat(m) && !m.readBy?.[S.code] && !seen.has(m._key));
+  if(!fresh.length) return;
+  fresh.forEach(m=>seen.add(m._key));
+  clearTimeout(_boardPopupCheck._t);
+  _boardPopupCheck._t = setTimeout(()=>_boardPopupShow(fresh), 600);
+}
+function _boardPopupShow(msgs){
+  if(document.getElementById('board-popup')) { document.getElementById('board-popup').remove(); }
+  if(document.getElementById('app')?.style.display==='none') return;
+  const m = msgs.slice().sort((a,b)=>(b.ts||0)-(a.ts||0))[0];
+  const n = msgs.length;
+  const prev = String(m.text||'').replace(/<[^>]+>/g,'').trim().slice(0,140);
+  const el = document.createElement('div');
+  el.id = 'board-popup';
+  el.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(15,10,40,.55);display:flex;align-items:center;justify-content:center;padding:20px';
+  el.innerHTML = `<div style="background:#fff;border-radius:18px;max-width:340px;width:100%;padding:20px;box-shadow:0 10px 40px rgba(0,0,0,.35);text-align:center">
+    <div style="font-size:34px">📬</div>
+    <div style="font-size:16px;font-weight:800;color:#3C3489;margin:6px 0 4px">${n>1?'Hai '+n+' nuovi messaggi dal docente':'Hai un nuovo messaggio dal docente'}</div>
+    ${prev?`<div style="font-size:13px;color:#475569;background:#f5f3ff;border-radius:10px;padding:8px 10px;margin:10px 0;text-align:left;overflow-wrap:anywhere">“${esc(prev)}${String(m.text||'').length>140?'…':''}”</div>`:''}
+    <div style="display:flex;gap:8px;margin-top:12px">
+      <button onclick="document.getElementById('board-popup').remove()" style="flex:1;padding:11px;border-radius:10px;border:1px solid #cbd5e1;background:#fff;font-weight:600;font-family:inherit;cursor:pointer">Dopo</button>
+      <button onclick="document.getElementById('board-popup').remove();setBoardTab('msgs');navTab(5,'scr-board')" style="flex:1;padding:11px;border-radius:10px;border:none;background:var(--purple);color:#fff;font-weight:700;font-family:inherit;cursor:pointer">Leggi ora</button>
+    </div></div>`;
+  document.body.appendChild(el);
 }
 
 function setBoardTab(tab) {
