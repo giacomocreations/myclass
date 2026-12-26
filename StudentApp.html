@@ -783,6 +783,31 @@ function _respKeyCandidates(nome, safe) {
 // respKey: chiave della response registrata nella voce di cronologia. Serve
 // quando il nome digitato in classe era scritto male (es. "marcoperra") e il
 // docente l'ha associato al nome giusto: nessuna variante del nome lo ritrova.
+// Risposta "che conta" con le attività ripetibili. "Rifai" riapre il record
+// vuoto (submittedAt e answers tolti) e mette la consegna in attempts: finché
+// il nuovo tentativo non è consegnato, o se è stato consegnato senza nessuna
+// risposta (es. chiusura della sessione), vale l'ultimo tentativo svolto.
+// Prima il tentativo aperto e mai svolto veniva valutato: 0%.
+function _rispostaCheConta(v){
+  if(!v || !v.attempts || v.removed) return v;
+  if(v.submittedAt && _haRisposte(v.answers)) return v;
+  const pieni = (_llFbArr(v.attempts) || []).filter(t => t && t.submittedAt && _haRisposte(t.answers));
+  if(!pieni.length) return v;
+  const t = pieni[pieni.length-1];
+  const stessaVer = (t.studentVersion || 'originale') === (v.studentVersion || 'originale');
+  return Object.assign({}, v, {
+    answers: t.answers, score: t.score != null ? t.score : 0, maxPts: t.maxScore || null,
+    submittedAt: t.submittedAt, joinedAt: t.joinedAt || null, status: 'submitted',
+    aiScores: t.aiScores || null, aiFeedbacks: t.aiFeedbacks || null, manualScores: t.manualScores || null,
+    questionTimes: t.questionTimes || null, studentVersion: t.studentVersion || 'originale',
+    questionMaxOverrides: t.questionMaxOverrides || (stessaVer ? v.questionMaxOverrides : null) || null,
+    excludedQuestions: t.excludedQuestions || (stessaVer ? v.excludedQuestions : null) || null,
+    aiScoringPending: null, forcedSubmit: null, forcedByTeacher: null,
+    attempts: pieni.length > 1 ? pieni.slice(0, -1) : null,
+    _ripristinata: true
+  });
+}
+
 async function _leggiMiaRisposta(db, code, nome, safe, respKey) {
   const chiavi = _respKeyCandidates(nome, safe);
   if (respKey && chiavi.indexOf(respKey) < 0) chiavi.unshift(respKey);
@@ -790,15 +815,25 @@ async function _leggiMiaRisposta(db, code, nome, safe, respKey) {
     try {
       const s = await db.ref('livelearn/responses/' + code + '/' + k).get();
       const v = s.val();
-      if (v) return v;
+      if (v) return _rispostaCheConta(v);
     } catch(e) { /* chiave non concessa o inesistente: si prova la prossima */ }
   }
   return null;
 }
 
+// Rilettura dei punteggi aprendo la scheda Test o tornando nell'app: se il
+// docente elimina un tentativo la cronologia può restare identica e nessun
+// ascoltatore si accorge del cambiamento (al massimo una volta al minuto).
+let _scoresAt = 0;
+function _refreshScoresSoon(){
+  if (!S.code || !db || Date.now() - _scoresAt < 60000) return;
+  _scoresAt = Date.now();
+  _refreshSessionScores().catch(()=>{});
+}
 async function _refreshSessionScores(){
   const codes = Object.entries(S.sessions)
     .filter(([,s]) => s.sessionCode)
+    .sort(([,a],[,b]) => (b.ts||0) - (a.ts||0))   // dalla più recente (prima: in ordine di codice)
     .map(([,s]) => s.sessionCode);
   if (!codes.length || !db) return;
   const respKey = S.studentName.replace(/[.#$[\]\/]/g, '_');
@@ -811,7 +846,8 @@ async function _refreshSessionScores(){
 
       // 1. Risposte dello studente — solo il proprio record, mai il nodo.
       const entry = await _leggiMiaRisposta(db, code, S.studentName, S.studentSafe, sessEntry.respKey);
-      if (!entry || entry.aiScoringPending) return;
+      // Mai valutare una prova aperta e non consegnata: vale quella in cronologia
+      if (!entry || entry.aiScoringPending || !entry.submittedAt) return;
 
       // Tentativi di recupero: già presenti in responses, li conserviamo per
       // mostrarli anche nell'elenco e nella scheda, non solo nel PDF completo.
@@ -851,6 +887,20 @@ async function _refreshSessionScores(){
           // Aggiorna anche score e maxPts per la scheda dettaglio
           sessEntry.score  = totalScore;
           sessEntry.maxPts = maxPts;
+          // La cronologia può venire dal tentativo vuoto: si riprendono data e
+          // percentuali per area dal tentativo che conta
+          if (entry._ripristinata && sessEntry.ts !== entry.submittedAt) {
+            sessEntry.ts = entry.submittedAt;
+            const agg = {};
+            questions.forEach((q, i) => {
+              if (!q || !q.tag || !TAG_META[q.tag]) return;
+              const r = _evalWithOverrides(q, i, entry);
+              if (!r || !r.maxPts) return;
+              const a = agg[q.tag] = agg[q.tag] || { e: 0, t: 0 };
+              a.t += r.maxPts; a.e += typeof r.pts === 'number' ? r.pts : 0;
+            });
+            if (Object.keys(agg).length) sessEntry.tagBreakdown = Object.fromEntries(Object.entries(agg).map(([t, a]) => [t, Math.round(a.e / a.t * 100)]));
+          }
           // Assegnate ripetibili: percentuali di tutti i tentativi
           sessEntry._att = _attemptsSummary(_prevAttempts(entry, baseQuestions, versions, studentVersions),
             { score: totalScore, maxPts, submittedAt: entry.submittedAt });
@@ -863,9 +913,11 @@ async function _refreshSessionScores(){
         if (maxPts) correctedPct = Math.round(entry.score / maxPts * 100);
       }
 
-      if (correctedPct != null && correctedPct !== sessEntry.pct) {
-        sessEntry._origPct = sessEntry.pct; // conserva il valore grezzo per eventuale debug
+      if (sessEntry._histPct === undefined) sessEntry._histPct = sessEntry.pct;   // valore della cronologia
+      if (correctedPct != null) {
         sessEntry.pct = correctedPct;
+        // "prima X%": solo per le correzioni, non per un tentativo vuoto scartato
+        sessEntry._origPct = (correctedPct !== sessEntry._histPct && !entry._ripristinata) ? sessEntry._histPct : null;
       }
     } catch(e) { /* non bloccante */ }
   }));
@@ -1582,7 +1634,7 @@ function navTab(idx, scrId){
   S.curTabIndex = idx;
   document.querySelectorAll('.tab-btn').forEach((b,i)=>b.classList.toggle('active',i===idx));
   showScreen(scrId);
-  if(scrId==='scr-compiti') renderCompiti();
+  if(scrId==='scr-compiti'){ renderCompiti(); _refreshScoresSoon(); }
   if(scrId==='scr-valutazioni') renderValutazioni();
   if(scrId==='scr-piani') renderPiani();
   if(scrId==='scr-stats'){ destroyChart('ll-trend-chart'); destroyChart('radar-chart'); destroyChart('grades-chart'); destroyChart('spark-chart'); renderStats(); }
@@ -6494,6 +6546,7 @@ document.addEventListener('visibilitychange', () => {
     const v = S._assignInfo[c];
     if(v && v!=='loading' && v.status==='assigned') _loadAssignInfo(c, true);
   });
+  _refreshScoresSoon();
   // Di ritorno da QuestTown: quest e ultimo accesso possono essere cambiati
   if(S.code) qtLoad(false);
   if(_updPending) _tryAutoReload();

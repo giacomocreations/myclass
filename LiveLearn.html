@@ -10718,6 +10718,21 @@ async function _llBackgroundHistorySync(sessArr, respVals, acts, classes) {
       // Sessioni chiuse col riepilogo: le risposte non sono state scaricate,
       // l'ultima consegna sta nel riepilogo e si scaricano solo se serve
       let resp = respVals[code];
+      // Tentativi vuoti anche nelle sessioni che il docente non riapre. Quelle
+      // chiuse (risposte non scaricate) si controllano una volta sola.
+      if (code !== S.liveCode && (resp || !sess.attClean)) {
+        try {
+          const rr = resp || (await _fbGet(db.ref('livelearn/responses/' + code), 15000)).val() || {};
+          if (Object.values(rr).some(x => x && x.attempts && !x.removed)) {
+            const a = (acts && acts[sess.activityId]) || await _actGet(sess.activityId, 30000);
+            const n = !a ? 0 : await _llAutoCleanAttempts(code, rr, { ctx: { activity: _sessFilterActivity(a, sess), studentVersions: sess.studentVersions || {},
+              roster: ((classes && classes[sess.classId]) || localCls[sess.classId] || {}).studenti || [], classId: sess.classId } });
+            // punteggi cambiati: il riepilogo della sessione chiusa va rifatto
+            if (n && sess.respSummary) await db.ref('livelearn/sessions/' + code + '/respSummary').remove();
+          }
+          if (!resp && sess.status === 'closed') await db.ref('livelearn/sessions/' + code + '/attClean').set(1);
+        } catch(e) { console.warn('[tentativi] controllo', code, e.message); }
+      }
       const hs = sess.historySync || null;
       const ultimo = resp
         ? Math.max(0, ...Object.values(resp).map(r => Math.max((r && r.submittedAt) || 0, (r && r.regularizedAt) || 0)))
@@ -11780,21 +11795,30 @@ async function llAttemptDelete(which) {
 // Pulizia automatica (pannello docente della sessione): toglie i tentativi
 // archiviati senza nessuna risposta e, se l'ultimo tentativo è stato aperto ma
 // lasciato vuoto da più di 2 ore, rimette attuale il tentativo precedente.
+// Lo stesso se l'ultimo è stato consegnato senza nessuna risposta (anche
+// d'ufficio, alla chiusura): altrimenti l'alunno si ritrova 0%.
+// opts.force: chiusura della sessione, senza aspettare. opts.ctx: sessione non aperta.
 const _llAttCleanAt = {};
-async function _llAutoCleanAttempts(code, responses) {
+async function _llAutoCleanAttempts(code, responses, opts) {
+  opts = opts || {};
   if (!db || !code || !responses) return;
   const now = Date.now();
+  let nPuliti = 0;
   for (const [key, r] of Object.entries(responses)) {
     if (!r || r.removed || !r.attempts) continue;
     const k = code + '/' + key;
-    if (_llAttCleanAt[k] && now - _llAttCleanAt[k] < 10 * 60 * 1000) continue;
+    if (!opts.force && _llAttCleanAt[k] && now - _llAttCleanAt[k] < 10 * 60 * 1000) continue;
     _llAttCleanAt[k] = now;
     const list = _llAttemptList(r);
     const pieni = list.filter(t => !_llAnsEmpty(t.answers));
     const upd = {};
     if (pieni.length !== list.length) upd.attempts = pieni.length ? pieni : null;
-    const apertoVuoto = !r.submittedAt && _llAnsEmpty(r.answers) && pieni.length &&
-      now - (r.retryStartedAt || r.joinedAt || now) > _LL_ATT_EMPTY_MS;
+    const inRecupero = /^recovery/.test(r.status || '') || (r.recoveryAttempt || 0) > 0;
+    // Consegna in corso: submittedAt arriva prima delle risposte definitive
+    const attesa = r.submittedAt ? (r.aiScoringPending ? _LL_ATT_EMPTY_MS : 10 * 60 * 1000) : _LL_ATT_EMPTY_MS;
+    const da = r.submittedAt || r.retryStartedAt || r.joinedAt || now;
+    const apertoVuoto = !inRecupero && _llAnsEmpty(r.answers) && pieni.length > 0 &&
+      ((opts.force && !r.aiScoringPending) || now - da > attesa);
     if (apertoVuoto) {
       const prev = pieni[pieni.length - 1];
       Object.assign(upd, _llAttemptRestore(prev), { attempts: pieni.length > 1 ? pieni.slice(0, -1) : null });
@@ -11802,10 +11826,12 @@ async function _llAutoCleanAttempts(code, responses) {
     if (!Object.keys(upd).length) continue;
     try {
       await db.ref('livelearn/responses/' + code + '/' + key).update(upd);
+      nPuliti++;
       console.log('[tentativi] pulizia automatica', key, apertoVuoto ? '(ultimo tentativo vuoto tolto)' : '(tentativi vuoti tolti)');
-      if (apertoVuoto) { try { await _llSyncStudentHistory(code, key, null, { onlyIfChanged: true }); } catch (e) {} }
+      if (apertoVuoto) { try { await _llSyncStudentHistory(code, key, null, { onlyIfChanged: true, ctx: opts.ctx }); } catch (e) {} }
     } catch (e) { console.warn('[tentativi] pulizia automatica:', e.message); }
   }
+  return nPuliti;
 }
 
 function _attemptsTeacherBox(response, studentKey, displayName, score, maxPts, submitted) {
@@ -12151,6 +12177,8 @@ async function closeSession() {
   // Legge le responses dalla sidebar (già in memoria) e calcola il punteggio
   // deterministico per chi non ha ancora consegnato.
   try {
+    // "Rifai" aperto e mai svolto: torna il tentativo di prima, non si consegna uno 0%
+    await _llAutoCleanAttempts(S.liveCode, (await db.ref('livelearn/responses/' + S.liveCode).get()).val() || {}, { force: true });
     const respSnap = await db.ref('livelearn/responses/' + S.liveCode).get();
     const responses = respSnap.val() || {};
     const questions = S.liveActivity?.questions || [];
@@ -12255,6 +12283,8 @@ async function _retroForcedSubmit(code) {
   const questions = _sessFilterActivity(actVal, sessData)?.questions || S.liveActivity?.questions || [];
   const maxPts = questions.reduce((s, q) => s + _qPts(q), 0);
 
+  // "Rifai" aperto e mai svolto: torna il tentativo di prima, non si consegna uno 0%
+  await _llAutoCleanAttempts(code, (await db.ref('livelearn/responses/' + code).get()).val() || {}, { force: true });
   const respSnap = await db.ref('livelearn/responses/' + code).get();
   const responses = respSnap.val() || {};
   const nowAt = Date.now();
@@ -12572,7 +12602,7 @@ async function studentEnter() {
   if (S._revealOff) { S._revealOff(); S._revealOff = null; } S._revealOpenQ = null;
   // Ripetibili: assegnate con "Ripetibile" e tutte le esercitazioni
   S.sessionRepeatable = (session.status === 'assigned' && !!session.repeatable) || S.sessionMode === 'practice';
-  S._attempts = null; S._retryLocal = false; S._retryNext = null;
+  S._attempts = null; S._retryLocal = false; S._retryNext = null; S._retryOpen = false;
   _syncPassageBtn(); // mostra/nascondi il pulsante 📄 Testo
   // Legge il provider AI scelto dal docente per questa sessione
   _SESSION_AI_PROVIDER = session.aiProvider || 'gemma';
@@ -12693,6 +12723,7 @@ async function studentEnter() {
   // le 3 chiamate sequenziali precedenti (check removed + check submittedAt + check rejoin).
   // Assegnate ripetibili: tentativi precedenti (riportati nel set() della consegna)
   if (existingResp && existingResp.attempts) S._attempts = (fbArr(existingResp.attempts) || []).filter(Boolean);
+  S._retryOpen = !!(existingResp && existingResp.attempts && !existingResp.submittedAt);
 
   // ── Controlla se lo studente è già stato espulso dal docente ──────────
   if (existingResp && existingResp.removed === true) {
@@ -15162,6 +15193,9 @@ async function submitAnswers(auto) {
   // Mark as submitted immediately (teacher sees "consegnato" right away)
   const submittedAt = Date.now();
   if (db && S.sessionCode && !S._retryLocal) {
+    try { await _retryCheckOpen(db.ref('livelearn/responses/' + S.sessionCode + '/' + safeName), true); }
+    catch(e) { console.warn('[ripeti] controllo prima della consegna:', e.message); }
+    S._retryOpen = false;
     try {
       await db.ref('livelearn/responses/' + S.sessionCode + '/' + safeName).update({
         submittedAt,
@@ -15541,7 +15575,8 @@ function _pushProgressFlush() {
   const patch = S._pushPending;
   S._pushInFlight = true;
   try {
-    db.ref('livelearn/responses/' + S.sessionCode + '/' + safeName).update(patch)
+    const _pRef = db.ref('livelearn/responses/' + S.sessionCode + '/' + safeName);
+    (S._retryOpen ? _retryCheckOpen(_pRef).then(() => (S.submitted || S.removed) ? null : _pRef.update(patch)) : _pRef.update(patch))
       .then(() => {
         S._pushInFlight = false;
         S._pushAttempts = 0;
@@ -17836,6 +17871,47 @@ function _showAssignedRetryButton() {
   anchor.parentNode.insertBefore(box, anchor.nextSibling);
 }
 
+// Sposta la consegna del record in "attempts" e riapre il record vuoto
+async function _retryArchive(ref, r, qs, nextVer) {
+  const prev = r.attempts ? (fbArr(r.attempts) || []).filter(Boolean) : [];
+  if (r.submittedAt) {
+    // Consegna già archiviata una volta e rimessa attuale dal docente: il massimo è quello di allora
+    const gia = (S._attempts || []).find(t => t && t.submittedAt === r.submittedAt) || null;
+    const maxPts = gia && gia.maxScore != null ? Number(gia.maxScore) : qs.reduce((t, q) => t + _qPts(q), 0);
+    const sc = Number(r.score) || 0;
+    prev.push({
+      score: sc, maxScore: maxPts, pct: maxPts > 0 ? Math.round(sc / maxPts * 100) : null,
+      ...(gia && gia.ownCorr ? { ownCorr: gia.ownCorr, excludedQuestions: r.excludedQuestions || null, questionMaxOverrides: r.questionMaxOverrides || null } : {}),
+      submittedAt: r.submittedAt, answers: r.answers || null,
+      aiScores: r.aiScores || null, manualScores: r.manualScores || null,
+      // Per il PDF dei tentativi: feedback AI, tempi per domanda e durata
+      aiFeedbacks: r.aiFeedbacks || null, questionTimes: r.questionTimes || null,
+      joinedAt: r.joinedAt || null,
+      studentVersion: r.studentVersion || 'originale'
+    });
+  }
+  await ref.update({
+    attempts: prev.length ? prev : null,
+    submittedAt: null, status: null, answers: null, score: 0,
+    aiScores: null, aiFeedbacks: null, manualScores: null, aiScoringPending: null,
+    forcedSubmit: null, forcedByTeacher: null,
+    questionTimes: null, joinedAt: Date.now(), retryStartedAt: Date.now(),
+    ...(nextVer ? { studentVersion: nextVer } : {})
+  });
+  return prev;
+}
+// Il docente (o la pulizia automatica) ha tolto il tentativo aperto e rimesso
+// attuale quello di prima, ma l'alunno sta ancora lavorando qui: prima di
+// scrivere si archivia di nuovo, altrimenti le risposte nuove finirebbero sopra
+// la consegna vecchia. daConsegna: chiamata da submitAnswers.
+async function _retryCheckOpen(ref, daConsegna) {
+  if (!S._retryOpen) return;
+  if (!(await ref.child('submittedAt').get()).val()) return;
+  const r = (await ref.get()).val() || {};
+  if (!r.submittedAt || r.forcedSubmit || S.removed || (S.submitted && !daConsegna)) return;
+  S._attempts = await _retryArchive(ref, r, (S.activity && S.activity.questions) || [], S.studentVersion || 'originale');
+}
+
 // Archivia il tentativo consegnato in "attempts" e riparte da capo. Se le regole
 // Firebase non permettono di riaprire il record, il nuovo tentativo resta solo
 // sul dispositivo (S._retryLocal) e il risultato salvato non viene toccato.
@@ -17849,29 +17925,8 @@ async function restartAssignedActivity() {
     const ref = db.ref('livelearn/responses/' + S.sessionCode + '/' + S.safeName);
     try {
       const r = (await ref.get()).val() || {};
-      const prev = r.attempts ? (fbArr(r.attempts) || []).filter(Boolean) : [];
-      if (r.submittedAt) {
-        const maxPts = qs.reduce((t, q) => t + _qPts(q), 0);
-        const sc = Number(r.score) || 0;
-        prev.push({
-          score: sc, maxScore: maxPts, pct: maxPts > 0 ? Math.round(sc / maxPts * 100) : null,
-          submittedAt: r.submittedAt, answers: r.answers || null,
-          aiScores: r.aiScores || null, manualScores: r.manualScores || null,
-          // Per il PDF dei tentativi: feedback AI, tempi per domanda e durata
-          aiFeedbacks: r.aiFeedbacks || null, questionTimes: r.questionTimes || null,
-          joinedAt: r.joinedAt || null,
-          studentVersion: r.studentVersion || 'originale'
-        });
-      }
-      await ref.update({
-        attempts: prev.length ? prev : null,
-        submittedAt: null, status: null, answers: null, score: 0,
-        aiScores: null, aiFeedbacks: null, manualScores: null, aiScoringPending: null,
-        forcedSubmit: null, forcedByTeacher: null,
-        questionTimes: null, joinedAt: Date.now(), retryStartedAt: Date.now(),
-        ...(_next ? { studentVersion: _next.version } : {})
-      });
-      S._attempts = prev;
+      S._attempts = await _retryArchive(ref, r, qs, _next ? _next.version : null);
+      S._retryOpen = true;
     } catch (e) {
       console.warn('[ripeti] il record non si può riaprire, tentativo solo locale:', e.message);
       S._retryLocal = true;

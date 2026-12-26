@@ -5283,8 +5283,9 @@ LUNGHEZZA: Massimo 280 parole totali. Conciso e diretto.`;
                 const pst = (typeof _lessonPubState === 'function') ? _lessonPubState(lz) : 'no';
                 const pubTxt = pst === 'ok'    ? '📡 già pubblicata'
                              : pst === 'stale' ? '⚠️ modificata dopo la pubblicazione'
+                             : pst === 'mancante' ? '⚠️ non è più sulla StudentApp: ripubblica'
                              : 'non ancora pubblicata';
-                const pubCol = pst === 'ok' ? '#2e7d32' : pst === 'stale' ? '#b45309' : '#8a90a8';
+                const pubCol = pst === 'ok' ? '#2e7d32' : (pst === 'stale' || pst === 'mancante') ? '#b45309' : '#8a90a8';
 
                 const meta = [
                     lz.unit ? '📗 ' + _argoEsc(lz.unit) : '',
@@ -11977,6 +11978,9 @@ Rispondi SOLO con JSON valido (niente testo prima/dopo):
         // ================================================================
         // Recupera da Firebase quali lezioni risultano già pubblicate
         // (utile se la pubblicazione è avvenuta da un altro dispositivo).
+        // Controlla anche il contrario: lezioni degli ultimi 21 giorni segnate qui
+        // come pubblicate ma che su Firebase non ci sono (più) → _pubMancanti,
+        // così card e agente avvisano invece di fidarsi del solo segno locale.
         const _pubSyncTs = {};
         async function _syncPublishedFlags(idx) {
             try {
@@ -11986,14 +11990,39 @@ Rispondi SOLO con JSON valido (niente testo prima/dopo):
                 if (_pubSyncTs[idx] && Date.now() - _pubSyncTs[idx] < 60000) return;
                 _pubSyncTs[idx] = Date.now();
                 const classId = classe.nome.replace(/\s+/g, '_').toLowerCase();
-                const snap = await firebase.database().ref('livelearn/lessons/' + classId).get();
+                const letturaDal = Date.now();
+                let snap;
+                try { snap = await firebase.database().ref('livelearn/lessons/' + classId).get(); }
+                catch(e) { delete _pubSyncTs[idx]; throw e; }   // lettura fallita: si riprova al prossimo giro
                 const val  = snap.val() || {};
-                let changed = false;
+                const _oggi = new Date().toISOString().slice(0, 10);
+                const _dal  = new Date(Date.now() - 21 * 864e5).toISOString().slice(0, 10);
+                let changed = false, mancantiCambiate = false;
                 (classe.pianificazione?.piano || []).forEach(lz => {
-                    if (lz.pubblicataAt) return;
+                    if (!lz || !lz.data) return;
                     const key = _lessonPubKey(lz.data + (lz.ora ? '_' + lz.ora : ''));
+                    if (lz.pubblicataAt) {
+                        if (lz.data < _dal || lz.data > _oggi) return;
+                        // pubblicata mentre si leggeva: la lettura è già vecchia
+                        if (lz.pubblicataAt >= letturaDal || (_pubAppena[classId + '/' + key] || 0) >= letturaDal - 10000) return;
+                        const visibile = r => !!r && r.stato === 'svolta';
+                        // la data o l'ora possono essere state corrette dalla Bacheca: la chiave resta quella vecchia
+                        const c_e = visibile(val[key]) || Object.entries(val).some(([k, r]) => visibile(r) &&
+                            String(r.data || k).slice(0, 10) === lz.data &&
+                            (!lz.ora || !r.ora || String(r.ora) === String(lz.ora)));
+                        if (_pubMancanti.has(lz) === c_e) {
+                            if (c_e) _pubMancanti.delete(lz); else _pubMancanti.add(lz);
+                            mancantiCambiate = true;
+                        }
+                        return;
+                    }
+                    // In bozza: il segno non si mette, il docente (o un altro
+                    // dispositivo più aggiornato) deve ancora validarla qui
+                    if (lz.bozza === true && lz.stato !== 'svolta') return;
                     const rec = val[key] || val[lz.data];
-                    if (!rec || !rec.pubblicataAt) return;
+                    // Solo le svolte: il promemoria di una verifica futura
+                    // ('pianificata') non è la lezione pubblicata
+                    if (!rec || !rec.pubblicataAt || rec.stato !== 'svolta') return;
                     lz.pubblicataAt   = rec.pubblicataAt;
                     lz.pubblicataHash = _lessonPubHash({
                         titolo: rec.titolo, descrizione: rec.descrizione, unit: rec.unit,
@@ -12005,9 +12034,10 @@ Rispondi SOLO con JSON valido (niente testo prima/dopo):
                     });
                     changed = true;
                 });
-                if (changed) {
-                    saveData();
+                if (changed) saveData();
+                if (changed || mancantiCambiate) {
                     if (!document.getElementById('tabLezSvolte')?.classList.contains('hidden')) renderLezSvolte();
+                    if (typeof _briefingRefreshSoon === 'function') _briefingRefreshSoon();
                 }
             } catch(e) { console.warn('[Pubblica] sync stato fallito:', e.message); }
         }
@@ -12661,6 +12691,8 @@ Rispondi SOLO con JSON valido (niente testo prima/dopo):
                             const quando = activity.pubblicataAt ? new Date(activity.pubblicataAt).toLocaleString('it-IT',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}) : '';
                             const cfg = st === 'ok'
                                 ? { t:'✅ Pubblicata', c:'#047857', bg:'#d1fae5', ti:'Pubblicata il ' + quando + ' — clicca per ripubblicare' }
+                                : st === 'mancante'
+                                ? { t:'⚠️ Non su StudentApp', c:'#b91c1c', bg:'#fee2e2', ti:'Pubblicata il ' + quando + ' ma ora gli alunni non la vedono — clicca per ripubblicarla' }
                                 : st === 'stale'
                                 ? { t:'⚠️ Ripubblica', c:'#b45309', bg:'#fff7e6', ti:'Modificata dopo la pubblicazione del ' + quando }
                                 : { t:'📡 Pubblica',  c:'#6c47ff', bg:'white',   ti:'Pubblica questa lezione sulla StudentApp (titolo, descrizione, compiti, pagine)' };
@@ -17547,7 +17579,15 @@ ${blocco.regole ? blocco.regole + '\nQueste regole valgono per ciò che aggiungi
         function resetLessonCard(data_iso) {
             if (!confirm('Eliminare questa attività pianificata?')) return;
             const classe = data.classi[currentClass];
-            const [_rd, _ro] = data_iso.split('_'); classe.pianificazione.piano = (classe.pianificazione.piano||[]).filter(p=>!(lzId(p)===data_iso || (!p.ora && p.data===_rd)));
+            const [_rd, _ro] = data_iso.split('_');
+            // già pubblicata: si toglie anche agli alunni
+            if ((classe.pianificazione.piano||[]).some(p => p.pubblicataAt && lzId(p) === data_iso)) {
+                try {
+                    firebase.database().ref('livelearn/lessons/' + classe.nome.replace(/\s+/g, '_').toLowerCase() + '/' + _lessonPubKey(data_iso)).remove()
+                        .catch(e => console.warn('[Pubblica] lezione eliminata non tolta dalla StudentApp:', e.message));
+                } catch(e) {}
+            }
+            classe.pianificazione.piano = (classe.pianificazione.piano||[]).filter(p=>!(lzId(p)===data_iso || (!p.ora && p.data===_rd)));
             saveData();
             if (!document.getElementById('tabLezSvolte').classList.contains('hidden')) renderLezSvolte();
             if (!document.getElementById('tabProssime').classList.contains('hidden')) renderLezFuture();
@@ -21874,18 +21914,31 @@ ${blocco.regole ? blocco.regole + '\nQueste regole valgono per ciò che aggiungi
       _lessAllLessons.forEach(l=>{ checked?_lessSel.add(l._key):_lessSel.delete(l._key); });
       _renderLessonList();
     }
+    // Lezioni eliminate apposta dalla StudentApp: via il segno "pubblicata" e
+    // niente avviso dell'agente (si annulla ripubblicando)
+    function _segnaTolteStudentApp(chiavi) {
+      let n = 0;
+      (data.classi[currentClass]?.pianificazione?.piano || []).forEach(p => {
+        if (!p?.pubblicataAt || !chiavi.includes(_lessonPubKey(p.data + (p.ora ? '_' + p.ora : '')))) return;
+        delete p.pubblicataAt; delete p.pubblicataHash; p.toltaStudentApp = true; n++;
+      });
+      if (n) saveData();
+    }
     async function _lessDeleteSelected() {
       if (!_lessSel.size) return;
       if (!confirm(`Eliminare ${_lessSel.size} lezioni dalla StudentApp?`)) return;
       const db = firebase.database();
       const classId = _mcClassId();
-      await Promise.all([..._lessSel].map(key=>db.ref('livelearn/lessons/'+classId+'/'+key).remove().catch(()=>{})));
+      const tolte = [];
+      await Promise.all([..._lessSel].map(key=>db.ref('livelearn/lessons/'+classId+'/'+key).remove().then(()=>tolte.push(key)).catch(()=>{})));
+      _segnaTolteStudentApp(tolte);
       await mcBachecaLoadLezioni();
     }
     async function mcDeleteLezione(key) {
       if (!confirm('Eliminare questa lezione dalla StudentApp?')) return;
       const db = firebase.database();
       await db.ref('livelearn/lessons/'+_mcClassId()+'/'+key).remove();
+      _segnaTolteStudentApp([key]);
       await mcBachecaLoadLezioni();
     }
 
@@ -23145,6 +23198,8 @@ ${blocco.regole ? blocco.regole + '\nQueste regole valgono per ciò che aggiungi
         _renderAgentClassSwitcher();
         agentRenderPanel();
         if (typeof renderArgoDayPanel === 'function') renderArgoDayPanel();
+        // Le lezioni "pubblicate" ci sono davvero su Firebase? (il pannello si ridisegna da solo)
+        (data.classi || []).forEach((_, i) => { _syncPublishedFlags(i); });
     }
 
     function _renderAgentClassSwitcher() {
@@ -24785,9 +24840,9 @@ ${blocco.regole}`;
                 if (typeof _isLezioneVuota === 'function' && _isLezioneVuota(lz)) return;
                 if (!String(lz.titolo || '').trim()) return;
                 const st = (typeof _lessonPubState === 'function') ? _lessonPubState(lz) : (lz.pubblicataAt ? 'ok' : 'no');
-                if (st === 'ok') return;
+                if (st === 'ok' || lz.toltaStudentApp) return;   // toltaStudentApp: eliminata apposta dalla Bacheca
                 out.push({ classe: cl.nome, classeIdx: idx, data: lz.data, ora: lz.ora, titolo: lz.titolo,
-                           bozza: lz.bozza === true, modificata: st === 'stale' });
+                           bozza: lz.bozza === true, modificata: st === 'stale', mancante: st === 'mancante' });
             });
         });
         out.sort((a, b) => a.data.localeCompare(b.data) || (a.ora || 99) - (b.ora || 99));
@@ -25268,6 +25323,7 @@ Non ripetere meccanicamente tutti i dati: sintetizza e dai priorità a ciò che 
                     const d = new Date(l.data + 'T12:00:00');
                     const dl = d.getDate() + '/' + (d.getMonth() + 1);
                     const nota = l.bozza ? 'è ancora in bozza: validala e pubblicala'
+                               : l.mancante ? 'risultava pubblicata, ma sulla StudentApp non c\'è più: ripubblicala'
                                : l.modificata ? 'modificata dopo la pubblicazione: ripubblica'
                                : 'non ancora pubblicata sulla StudentApp';
                     html += `<div class="briefing-struct-row" style="flex-direction:column;align-items:flex-start;gap:2px;">
@@ -42270,9 +42326,13 @@ Lingua: inglese per domande ed esempi, italiano SOLO per le istruzioni ("Scegli"
                          return n.length ? ['N:' + n.join('|')] : []; })())
         .map(x => String(x || '').trim()).join('\u0001');
     }
-    // Stato di pubblicazione di una lezione: 'no' | 'ok' | 'stale'
+    // Lezioni segnate pubblicate ma assenti da Firebase (riempito da
+    // _syncPublishedFlags; non si salva: si ricontrolla ogni volta)
+    var _pubMancanti = new WeakSet();
+    // Stato di pubblicazione di una lezione: 'no' | 'ok' | 'stale' | 'mancante'
     function _lessonPubState(lz) {
       if (!lz || !lz.pubblicataAt) return 'no';
+      if (_pubMancanti.has(lz)) return 'mancante';
       return (lz.pubblicataHash && lz.pubblicataHash !== _lessonPubHash(lz)) ? 'stale' : 'ok';
     }
 
@@ -42295,6 +42355,13 @@ Lingua: inglese per domande ed esempi, italiano SOLO per le istruzioni ("Scegli"
       _verSyncRunning = true;
       let pulite = false;
       try {
+        // Piano superato (modificato su un altro dispositivo e non ancora
+        // caricato qui): non si tocca la StudentApp. Si riparte da soli dopo
+        // il caricamento da Drive o al salvataggio successivo.
+        if (typeof _agentVersioneRemota === 'function' && await _agentVersioneRemota()) {
+          console.warn('[Verifiche→StudentApp] dati di questo dispositivo non aggiornati: sincronizzazione saltata');
+          return;
+        }
         const db = firebase.database();
         const oggi = new Date().toISOString().slice(0, 10);
         for (const classe of data.classi) {
@@ -42345,12 +42412,13 @@ Lingua: inglese per domande ed esempi, italiano SOLO per le istruzioni ("Scegli"
           const tolte = [];
           Object.entries(remote).forEach(([k, r]) => {
             if (!r || r.stato !== 'pianificata' || want[k]) return;
+            // la lezione svolta si sta scrivendo adesso su questa chiave
+            if (_pubAppena[classId + '/' + k] && Date.now() - _pubAppena[classId + '/' + k] < 120000) return;
             const dr = String(r.data || k).slice(0, 10);
             if (r.auto === true || dr >= oggi) { upd[k] = null; tolte.push([k, r]); }
           });
           // Lezioni pubblicate come svolte che in MyClass non lo sono più:
-          // rimesse in bozza (non validate), tornate pianificate, o slot
-          // svuotato. Solo le ultime due settimane: lo storico non si tocca.
+          // rimesse in bozza (non validate) o tornate pianificate. Solo le ultime due settimane: lo storico non si tocca.
           const piano = classe.pianificazione?.piano || [];
           const limite = new Date(Date.now() - 14 * 864e5).toISOString().slice(0, 10);
           const svolteTolte = [];
@@ -42370,7 +42438,11 @@ Lingua: inglese per domande ed esempi, italiano SOLO per le istruzioni ("Scegli"
             const valida = cand.some(p => p.stato === 'svolta' ||
               (p.bozza !== true && (p.pubblicataAt || _lzConclusaPerPubblica(classe, p))));
             if (valida) return;
-            if (!cand.length && dr < oggi) return;   // slot vuoto nel passato: non si sa, si lascia
+            // Si toglie solo se QUESTO dispositivo sapeva della pubblicazione e
+            // la lezione è stata ritirata dopo. Altrimenti (bozza mai segnata
+            // pubblicata, slot vuoto) è più probabile che i dati qui siano
+            // vecchi: a dicembre 2026 così sparirono le verifiche di 2F e 2H.
+            if (!cand.some(p => p.pubblicataAt && p.pubblicataAt >= (r.pubblicataAt || 0))) return;
             upd[k] = null; svolteTolte.push(k);
             cand.forEach(p => { if (p.pubblicataAt) { delete p.pubblicataAt; delete p.pubblicataHash; } });
           });
@@ -42607,6 +42679,7 @@ Lingua: inglese per domande ed esempi, italiano SOLO per le istruzioni ("Scegli"
         // Stato persistente: la lezione resta marcata come pubblicata
         activity.pubblicataAt   = payload.pubblicataAt;
         activity.pubblicataHash = _lessonPubHash(activity);
+        delete activity.toltaStudentApp; _pubMancanti.delete(activity);
         try { saveData(); } catch(eS) { console.warn('[Pubblica] saveData fallito:', eS.message); }
         if (btn) { btn.disabled = false; }
         if (typeof renderLezSvolte === 'function' && !document.getElementById('tabLezSvolte')?.classList.contains('hidden')) renderLezSvolte();
