@@ -1361,6 +1361,7 @@ function setupRealtimeListeners(){
       S.myclass = val;
       renderOrarioBanner();
       renderObiettiviCard();
+      renderQuestTown();       // il piano di lavoro parte dagli esiti degli obiettivi
       // Re-renderizza agenda e compiti: nextLessonDate dipende da orarioSettimana
       // che potrebbe arrivare DOPO le lezioni (se loadAllData fallisce in rete)
       buildCal();
@@ -1382,6 +1383,7 @@ function setupRealtimeListeners(){
   const sessFn = snap => {
     S.sessions = snap.val() || {};
     renderCompiti();
+    renderQuestTown();
     _refreshSessionScores().catch(()=>{});
     if(document.getElementById('scr-stats')?.classList.contains('active')){
       ['radar-chart','grades-chart','spark-chart','ll-trend-chart'].forEach(id=>destroyChart(id));
@@ -3570,63 +3572,176 @@ function _qtAgendaHtml(){
   return `<div style="${_QT_BOX}">${_qtTesta((quando?'Ultimo accesso: '+quando:'')+(s.stelle?` · ⭐ ${s.stelle}`:''))}${h}${_qtBtn(s.daFare.length?'Vai in QuestTown e continua':'Vai in QuestTown')}${_qtAiutoHtml()}</div>`;
 }
 
-// ── Piani: lezione di Miss Grace, quest da fare, attività libere ─────────
+// ── Piani: il piano di lavoro (obiettivi, quest, orale ed errori, il resto) ─
 // Le stelle del piano: il gioco le dà (una volta sola) per le attività che
 // Miss Grace ha consegnato alla Town School, finite con almeno il 60%:
 // 50 ⭐ al 60%, fino a 200 ⭐ al 100% (pianoStelle in english-town).
 function _qtPianoAperto(){
   return (S.personalPlan||[]).some(p=>p.code && p.type!=='recovery_orale' && !_pianoSvolto(p.code));
 }
-// L'ultima verifica (non i piani) con i punteggi per abilità: serve a
-// consigliare Mr. Oakley a chi è andato male negli ascolti, l'indovinello a
-// chi è andato male nel lessico.
+// L'ultima verifica (non i piani) con i punteggi per abilità: serve al
+// piano di lavoro (_qtBisogni).
 function _qtUltimaVerifica(){
   const L = Object.entries(S.sessions||{})
     .filter(([k,v])=>v && v.tagBreakdown && !/^(REC|CON|APP)-/.test(k) && !v._piano && ((v.mode||'test')==='test'))
     .map(([,v])=>v).sort((a,b)=>(b.ts||0)-(a.ts||0));
   return L[0] || null;
 }
-const QT_SOGLIA_ABILITA = 60;   // sotto questa percentuale l'attività diventa «consigliata per te»
+// ── Il piano di lavoro su QuestTown ──────────────────────────────────────
+// Dagli esiti degli obiettivi della unit (🔴 e 🟡) alle attività del gioco che
+// allenano proprio quelle cose. Gli obiettivi non nominano la grammatica («So
+// dire che cosa sto facendo»): la si ricava dalla unit (QT_GRAMM), l'abilità
+// dall'area dell'obiettivo.
+// ⚠️ QT_GRAMM e i campi g / area di _qtCatalogo descrivono che cosa c'è DAVVERO
+// in english-town/index.html (rvaWheelQs, rcQs, BM_Q, ORT_Q, GEM_KINDS…): se là
+// cambiano le domande di un'attività, vanno aggiornati anche qui.
+const QT_SOGLIA_ABILITA = 60;    // sotto: da rinforzare 🔴
+const QT_SOGLIA_PIENA   = 75;    // da qui in su: raggiunto pienamente (come in MyClass)
+const QT_AREE = {
+  LISTENING:'👂 Ascolto', GRAMMAR:'📐 Uso delle strutture', VOCABULARY:'📚 Lessico',
+  FUNCTIONS:'💬 Funzioni', SPEAKING:'🗣️ Speaking', READING:'📖 Lettura', WRITING:'✍️ Scrittura'
+};
+const QT_GRAMM = {
+  u0:['be'], u1:['be','wh'], u2:['poss','wh'], u3:['there'], u4:['hg'], u5:['ps'], u6:['qty'], u7:['can'], u8:['pc'],
+  u2_1:['pspc'], u2_2:['was'], u2_3:['past'], u2_4:['past'], u2_5:['comp'], u2_6:['qty'], u2_7:['must'], u2_8:['pastc'],
+  u3_1:['going'], u3_2:['will'], u3_3:['pperf'], u3_4:['pperf'], u3_5:['should']
+};
+const QT_GRAMM_NOME = {
+  be:'il verbo be', wh:'le question words', poss:'i possessivi', there:'there is / there are', hg:'have got', ps:'il present simple',
+  qty:'some, any, how much e how many', can:'can / can\'t', pc:'il present continuous', pspc:'present simple e present continuous a confronto',
+  was:'was / were', past:'il past simple', comp:'comparativi e superlativi', must:'must, mustn\'t e don\'t have to', pastc:'il past continuous',
+  going:'be going to', will:'will', pperf:'il present perfect', should:'should / shouldn\'t'
+};
 // Le attività fuori dalle quest, secondo quello che l'alunno ha già aperto
-// (stessi sblocchi del gioco).
-function _qtLibere(s){
+// (stessi sblocchi del gioco). area = abilità allenate; g = grammatica allenata;
+// u = unit di cui allena le funzioni; lock = non ancora disponibile (mai
+// consigliata). L'ordine è quello di preferenza a parità di abbinamento.
+function _qtCatalogo(s){
   const aperta = id => !!s.rows.find(r=>r.id===id && r.open);
   const finita = id => !!s.rows.find(r=>r.id===id && r.done);
-  const L = [];
-  const ver = _qtUltimaVerifica(), tb = (ver && ver.tagBreakdown) || {};
-  const lis = tb.LISTENING, voc = tb.VOCABULARY;
-  const debole = v => v!=null && Number(v) < QT_SOGLIA_ABILITA;
-  const consiglio = (v, cosa) => debole(v) ? `Consigliata per te: nell'ultima verifica ${cosa} erano al ${Math.round(v)}%.` : '';
-  L.push({ ic:'📖', t:'Le storie di Mr. Oakley, sotto il grande pino del parco', top:debole(lis), cons:consiglio(lis,'gli ascolti'),
-    d:'Siediti sulla panchina davanti a lui: ti racconta una storia (solo da ascoltare) e ti fa 3 domande. Una storia nuova al giorno: 1 ⭐ per risposta giusta, +2 se sono tutte giuste. È l\'allenamento per il listening.' });
-  L.push({ ic:'🧩', t:'L\'indovinello del giorno, nel gazebo del parco', top:debole(voc), cons:consiglio(voc,'le domande di lessico'),
-    d:'Ogni giorno un indovinello sulle parole delle unit che hai già fatto, con 4 risposte: 3 ⭐ se indovini al primo colpo. Ripassi il vocabulary.' });
-  L.push({ ic:'👀', t:'Park watcher, sulle panchine del parco',
-    d: aperta('u8') ? 'Siediti su una panchina: ti chiedono che cosa stanno facendo le persone nella foto («She\'s playing the guitar») e rispondi con le tessere. Ripassi il present continuous: 3 domande al giorno.'
+  const an = s.anno, L = [], add = a => L.push(a);
+  add({ id:'tv', ic:'📺', t:'Accendi la TV di casa', area:['LISTENING'],
+    d:'A casa tua siediti sul divano e accendi la TV: ascolti un programma e rispondi alle domande. Puoi riascoltarlo quante volte vuoi: 1 ⭐ per ogni risposta giusta al primo colpo.' });
+  add({ id:'oakley', ic:'📖', t:'Le storie di Mr. Oakley, sotto il grande pino del parco', area:['LISTENING'],
+    d:'Siediti sulla panchina davanti a lui: ti racconta una storia (solo da ascoltare) e ti fa 3 domande. Una storia nuova al giorno: 1 ⭐ per risposta giusta, +2 se sono tutte giuste.' });
+  add({ id:'battello', ic:'⛴️', t:'Il giro in battello a Riverside', area:['LISTENING'],
+    d:'Daisy, la guida, racconta il fiume e poi ti fa domande su quello che ha appena detto. A Riverside si va in treno, con il bus R1 o in auto.' });
+  add({ id:'ruota', ic:'🎡', t:'La ruota panoramica di Riverside', area:['GRAMMAR'], g:['pspc','pc','ps'], lock:!aperta('u8'),
+    d: aperta('u8') ? 'Durante il giro completi, riordini e scrivi frasi scegliendo fra present simple (ogni giorno) e present continuous (adesso). A Riverside si va in treno, con il bus R1 o in auto.'
+                    : 'Ti servirà quando in classe si apre la Unit 8: durante il giro si sceglie fra present simple e present continuous.' });
+  add({ id:'panchine', ic:'👀', t:'Park watcher, sulle panchine del parco', area:['GRAMMAR'], g: aperta('u8') ? ['pc','pspc'] : ['hg'], gn: aperta('u8') ? 'pc' : 'hg',
+    d: aperta('u8') ? 'Siediti su una panchina: ti chiedono che cosa stanno facendo le persone nella foto («She\'s playing the guitar») e rispondi. Ripassi il present continuous: 3 domande al giorno.'
                     : 'Siediti su una panchina: ti chiedono che cosa hanno le persone nella foto («She has got a guitar») e rispondi con le tessere. 3 domande al giorno; dalla Unit 8 diventa present continuous.' });
-  if(finita('u6')) L.push({ ic:'🛒', t:'Fare la spesa al Market', d:'Prendi un carrello, scegli quello che vuoi dagli scaffali e paga alla cassa da Anna, in inglese.' });
-  else if(aperta('u6')) L.push({ ic:'🛒', t:'Fare la spesa al Market', d:'Si sblocca quando finisci la quest del Market.', lock:true });
+  add({ id:'drago', ic:'🎢', t:'Le montagne russe Dragon Run, a Riverside', area:['GRAMMAR'], g: an===1 ? ['can'] : an===2 ? ['must','past','comp'] : ['pperf','should'],
+    d:`Fra una discesa e l'altra completi, riordini e scrivi frasi${an===1?' (regole con can\'t, imperativi, domande)':an===2?' (must e mustn\'t, comparativi, past simple)':' (present perfect, should, passivo)'}. A Riverside si va in treno, con il bus R1 o in auto.` });
+  add({ id:'orto', ic:'🌿', t:'Aiuta Flora all\'orto botanico di Riverside', area:['READING','GRAMMAR'], g: an===1 ? [] : an===2 ? ['must'] : ['must','pperf'],
+    d:'Leggi i cartelli delle piante, trova quelle che Flora ti descrive e completa le sue frasi'+(an===1?'.':an===2?' con must, mustn\'t e don\'t have to.':' (anche al present perfect).') });
+  add({ id:'cristalli', ic:'💎', t:'I cristalli sparsi per la città', area:['VOCABULARY','GRAMMAR'], g:['past','comp','pperf'],
+    d:'Avvicinati a un cristallo e rispondi: 💜 verbi irregolari, 💚 comparativi, 💛 superlativi, 📗 parole delle tue unit.' });
+  if(aperta('u2_4')) add({ id:'cinema', ic:'🎬', t:'Un film all\'ODEON', area:['GRAMMAR'], g:['past','was'], u:['u2_4'],
+    d:'Alle 17 e alle 20 (ora del gioco) guarda un cortometraggio, poi racconta che cosa è successo rispondendo alle domande al passato.' });
+  add({ id:'indovinello', ic:'🧩', t:'L\'indovinello del giorno, nel gazebo del parco', area:['VOCABULARY'],
+    d:'Ogni giorno un indovinello sulle parole delle unit, con 4 risposte: 3 ⭐ se indovini al primo colpo.' });
+  add({ id:'punizioni', ic:'⚽', t:'Punizioni al campo sportivo', area:['VOCABULARY'],
+    d:'Calcia il pallone sul foglietto con la frase giusta, con le parole delle tue unit: +3 ⭐ a colpo (fino a 15 ⭐ al giorno).' });
+  const skate = finita('u8') || s.stelle>=1000;
+  add({ id:'skate', ic:'🛹', t:'Skate allo skatepark', area:['VOCABULARY'], lock:!skate,
+    d: skate ? 'Con lo skate (lo compri al Corner Shop) passa sulle parole scritte giuste: +1 ⭐ (fino a 20 al giorno). Attento: quelle sbagliate tolgono una stella! Con la crew tocca 🛹 Skate challenge, oppure chiedilo tu in inglese («Can you skate?»): +3 ⭐ in più.'
+             : 'Si sblocca finendo l\'Anno 1 oppure arrivando a 1000 ⭐'+(s.stelle?` (ne hai ${s.stelle})`:'')+': poi passi sulle parole scritte giuste per prendere stelle.' });
+  if(aperta('u6')) add({ id:'spesa', ic:'🛒', t:'Fare la spesa al Market', area:['VOCABULARY'], areaU:['u6'], g:['qty'], u:['u6'], lock:!finita('u6'),
+    d: finita('u6') ? 'Prendi un carrello, scegli quello che vuoi dagli scaffali e paga alla cassa da Anna, in inglese.' : 'Si sblocca quando finisci la quest del Market.' });
+  if(aperta('u6')) add({ id:'cafe', ic:'☕', t:'Ordinare al café o al Sunny Side Diner', u:['u6','u2_6'],
+    d:'Siediti, ordina dal menu da bere e da mangiare, poi chiedi il conto e paga.' });
+  if(aperta('u8')) add({ id:'vestiti', ic:'👕', t:'Comprare vestiti al Clothes Shop', area:['VOCABULARY'], areaU:['u8'], u:['u8'], lock:!finita('u8'),
+    d: finita('u8') ? 'Chiedi la taglia e il prezzo, prova i vestiti in camerino e decidi se prenderli.' : 'Si sblocca quando finisci la quest del Clothes Shop.' });
+  if(aperta('u2_5')) add({ id:'treno', ic:'🚆', t:'Compra un biglietto del treno per Riverside, a Central Station', u:['u2_5'],
+    d:'Chiedi in inglese un biglietto, single o return, e parti per il fiume.' });
+  if(aperta('u3_1')) add({ id:'lavoro', ic:'💼', t:'Fai un turno di lavoro', u:['u3_1'], area:['SPEAKING'],
+    d:'Trova un lavoro al Job Centre e servi i clienti in inglese: alla fine ricevi la busta paga.' });
+  add({ id:'chiacchiere', ic:'💬', t:'Parla con le persone in città («Let\'s talk!»)', area:['FUNCTIONS','SPEAKING','WRITING','GRAMMAR'], g:['*'],
+    d:'Rispondi alla loro domanda oppure fanne una tu («Where do you live?»): puoi scrivere o usare il microfono 🎤. Le domande corrette danno stelle.' });
+  add({ id:'autoscontro', ic:'🚗', t:'L\'autoscontro di Riverside', area:['GRAMMAR'],
+    g: an===1 ? ['be','wh','poss','there','hg','can','ps','pc','qty'] : an===2 ? ['past','was','comp','must','qty','going','pastc'] : ['pperf','will','should'],
+    d:'Mentre guidi compaiono domande veloci di grammatica, un ripasso misto del tuo anno: se rispondi giusto parte il turbo!' });
+  add({ id:'speakers', ic:'🎤', t:'Speakers\' Corner, al parco vicino alla fontana', area:['SPEAKING'],
+    d:'Sali sulla cassetta e parla al microfono sul tema del giorno, legato alla tua unit: fino a 30 ⭐ al giorno.' });
+  add({ id:'gazette', ic:'📰', t:'La QuestTown Gazette e i fumetti', area:['READING'],
+    d:'Prendi il giornale all\'edicola di High Street o compra un fumetto al Corner Shop, poi leggilo su una panchina, sul bus o in treno.' });
   const foto = QT_FOTO.filter(([u])=>finita(u));
-  if(foto.length) L.push({ ic:'📷', t:'Photo Challenges', d:`Fotografa ${foto.map(f=>f[1]).join(', ')} e scrivi la didascalia in inglese: 15 ⭐ a foto, una volta sola.` });
-  else L.push({ ic:'📷', t:'Photo Challenges', d:'La prima foto da scattare si sblocca finendo la quest della Clock Tower.', lock:true });
-  L.push({ ic:'⚽', t:'Punizioni al campo sportivo', d:'Calcia il pallone sul foglietto con la frase scritta in modo corretto: +3 ⭐ a colpo (fino a 15 ⭐ al giorno).' });
-  L.push({ ic:'🎤', t:'Speakers\' Corner, al parco vicino alla fontana', d:'Sali sulla cassetta e parla al microfono sul tema del giorno, legato alla tua unit: fino a 30 ⭐ al giorno.' });
+  add({ id:'foto', ic:'📷', t:'Photo Challenges', area:['WRITING'], lock:!foto.length,
+    d: foto.length ? `Fotografa ${foto.map(f=>f[1]).join(', ')} e scrivi la didascalia in inglese: 15 ⭐ a foto, una volta sola.` : 'La prima foto da scattare si sblocca finendo la quest della Clock Tower.' });
+  add({ id:'cucina', ic:'🍳', t:'Cucina una ricetta a casa tua', area: an>1 ? ['WRITING'] : [], u:['u2_6'],
+    d:`Compra gli ingredienti al Market, poi ai fornelli ${an>1?'scrivi (o di\')':'componi con le tessere'} le quattro istruzioni in inglese: fino a 10 ⭐ a ricetta, una volta al giorno.` });
   // v544 del gioco: sing-along al concerto e Dance & say allo skatepark (per tutti)
-  L.push({ ic:'🎸', t:'Sing-along al concerto del Beat Club (dalle 20 alle 22)', d:'Balla vicino al palco: ogni tanto compare una riga della canzone con una parola mancante. Toccala prima che la band la canti: +1 ⭐ (fino a 15 al giorno).' });
-  L.push({ ic:'🕺', t:'Dance & say allo skatepark', d:'Mentre balli, Jay della crew ti dà un comando in inglese («Turn left!», «First jump, then spin around!»): tocca le mosse nell\'ordine giusto e il tuo personaggio le fa. Fino a 20 ⭐ al giorno. Per far partire il ballo tocca 🕺 Dance challenge parlando con la crew, oppure chiedilo tu in inglese («Can you dance?»): +3 ⭐ in più.' });
-  if(aperta('u6')) L.push({ ic:'☕', t:'Ordinare al café o al Sunny Side Diner', d:'Siediti, ordina dal menu da bere e da mangiare, poi chiedi il conto e paga.' });
-  if(finita('u8')) L.push({ ic:'👕', t:'Comprare vestiti al Clothes Shop', d:'Chiedi la taglia e il prezzo, prova i vestiti in camerino e decidi se prenderli.' });
-  else if(aperta('u8')) L.push({ ic:'👕', t:'Comprare vestiti al Clothes Shop', d:'Si sblocca quando finisci la quest del Clothes Shop.', lock:true });
-  if(aperta('u2_4')) L.push({ ic:'🎬', t:'Un film all\'ODEON', d:'Alle 17 e alle 20 guarda un cortometraggio, poi racconta che cosa è successo rispondendo alle domande al passato.' });
-  if(finita('u8') || s.stelle>=1000) L.push({ ic:'🛹', t:'Skate allo skatepark', d:'Con lo skate (lo compri al Corner Shop) passa sulle parole scritte giuste: +1 ⭐ (fino a 20 al giorno). Attento: quelle sbagliate tolgono una stella! Con la crew tocca 🛹 Skate challenge, oppure chiedilo tu in inglese («Can you skate?»): +3 ⭐ in più.' });
-  else L.push({ ic:'🛹', t:'Skate allo skatepark', d:'Si sblocca finendo l\'Anno 1 oppure arrivando a 1000 ⭐'+(s.stelle?` (ne hai ${s.stelle})`:'')+': poi passi sulle parole scritte giuste per prendere stelle.', lock:true });
+  add({ id:'ballo', ic:'🕺', t:'Dance & say allo skatepark', area:['LISTENING'],
+    d:'Mentre balli, Jay della crew ti dà un comando in inglese («Turn left!», «First jump, then spin around!»): tocca le mosse nell\'ordine giusto e il tuo personaggio le fa. Fino a 20 ⭐ al giorno. Per far partire il ballo tocca 🕺 Dance challenge parlando con la crew, oppure chiedilo tu in inglese («Can you dance?»): +3 ⭐ in più.' });
+  add({ id:'concerto', ic:'🎸', t:'Sing-along al concerto del Beat Club (dalle 20 alle 22)', area:['LISTENING'],
+    d:'Balla vicino al palco: ogni tanto compare una riga della canzone con una parola mancante. Toccala prima che la band la canti: +1 ⭐ (fino a 15 al giorno).' });
   // il cypher della crew (v309h, skRapInvito): nel gioco non ha sblocchi, ma
   // è volutamente difficile, quindi qui lo si propone solo a chi ha la media
   // totale sopra il 9 (scelta del docente, 7 nov)
   const media = _mediaTotale(S.myclass);
-  if(media!=null && media>9) L.push({ ic:'🔥', t:'Gara di freestyle con la crew dello skatepark', d:'Dalle 15 parla con uno dei ragazzi della crew e tocca 🎤 Rap cypher, oppure chiediglielo tu in inglese («Can you rap?») e prendi 5 ⭐ in più. Tre round a tempo, in cui scrivi o dici tu parole e frasi in rima, e poi le rappi tu nel cerchio. Una sfida al giorno, fino a 80 ⭐: è difficile, è per chi se la sente!' });
-  // prima le attività consigliate per i punti deboli dell'ultima verifica
-  return L.filter(a=>a.top).concat(L.filter(a=>!a.top));
+  if(media!=null && media>9) add({ id:'rap', ic:'🔥', t:'Gara di freestyle con la crew dello skatepark', d:'Dalle 15 parla con uno dei ragazzi della crew e tocca 🎤 Rap cypher, oppure chiediglielo tu in inglese («Can you rap?») e prendi 5 ⭐ in più. Tre round a tempo, in cui scrivi o dici tu parole e frasi in rima, e poi le rappi tu nel cerchio. Una sfida al giorno, fino a 80 ⭐: è difficile, è per chi se la sente!' });
+  return L;
+}
+// Dal nome della unit in MyClass («Unit 8 – Our clothes», «Starter») alla unit
+// del gioco. Il numero da solo non basta (in seconda si comincia finendo il
+// libro di prima): fra le unit con quel numero vale la più vicina a quella
+// aperta per la classe.
+function _qtUnitDa(nome, s){
+  const t = String(nome||'').toLowerCase();
+  const m = t.match(/\bunit[aà]?\s*(?:test\s*)?0*(\d+)/) || t.match(/\bu\s*0*(\d+)\b/);
+  const n = m ? parseInt(m[1],10) : /starter/.test(t) ? 0 : null;
+  if(n==null) return null;
+  const qui = QT_SYL.findIndex(u=>u.id===s.unit.id);
+  return QT_SYL.map((u,i)=>({ u, d:Math.abs(i-qui) })).filter(x=>x.u.n===n).sort((a,b)=>a.d-b.d).map(x=>x.u.id)[0] || null;
+}
+// Che cosa rinforzare: gli obiettivi 🔴/🟡 della unit in corso, o dell'ultima
+// unit con gli esiti; se il docente non li ha mostrati, le percentuali per
+// abilità dell'ultima verifica. L'ascolto (e ogni altra abilità) andato male
+// nell'ultima verifica si aggiunge anche quando nessun obiettivo ne parla.
+function _qtBisogni(s){
+  const provati = u => u.items.filter(it=>it.s==='raggiunto'||it.s==='parziale'||it.s==='non_raggiunto');
+  const conEsiti = _obvUnita().filter(u=>u.esiti && provati(u).length);
+  const U = conEsiti.find(u=>u.corrente) || conEsiti[conEsiti.length-1] || null;
+  const ver = _qtUltimaVerifica(), tb = (ver && ver.tagBreakdown) || {};
+  const aree = {}, ok = {};
+  const metti = (a, rosso, testo) => {
+    const k = QT_AREE[a] ? a : 'FUNCTIONS';
+    const x = aree[k] = aree[k] || { a:k, rosso:false, voci:[] };
+    x.rosso = x.rosso || rosso; x.voci.push({ rosso, testo });
+  };
+  if(U) provati(U).forEach(it=>{
+    if(it.s==='raggiunto') ok[QT_AREE[it.a] ? it.a : 'FUNCTIONS'] = true;
+    else metti(it.a, it.s==='non_raggiunto', it.t);
+  });
+  Object.keys(QT_AREE).forEach(a=>{
+    const v = tb[a]==null ? NaN : Number(tb[a]);
+    if(!isFinite(v) || aree[a]) return;
+    if(v < QT_SOGLIA_ABILITA || (!U && v < QT_SOGLIA_PIENA)) metti(a, v<QT_SOGLIA_ABILITA, `Nell'ultima verifica eri al ${Math.round(v)}%`);
+    else if(!U) ok[a] = true;
+  });
+  const ordine = Object.keys(QT_AREE), daObiettivi = !!U && provati(U).some(it=>it.s!=='raggiunto');
+  return {
+    unita: U ? U.unit : null, corrente: !!(U && U.corrente), daObiettivi,
+    unit: (U && _qtUnitDa(U.unit, s)) || (!U && ver && _qtUnitDa(ver.activityTitle, s)) || s.unit.id,
+    aree: Object.values(aree).sort((x,y)=>(y.rosso-x.rosso)||(ordine.indexOf(x.a)-ordine.indexOf(y.a))),
+    ok: Object.keys(ok).filter(a=>!aree[a])
+  };
+}
+// Le attività per un'area: prima quelle della unit, poi le altre; quelle già
+// proposte per un'altra area solo se non c'è di meglio.
+function _qtScegli(cat, area, unit, quante, usate){
+  const gr = QT_GRAMM[unit] || [];
+  return cat.map((a,i)=>{
+    if(a.lock || a.id==='speakers' && area!=='SPEAKING') return null;
+    const suArea = (a.area||[]).includes(area) && !(a.areaU && !a.areaU.includes(unit));
+    let p = 0;
+    if(area==='GRAMMAR'){ const k = (a.g||[]).findIndex(x=>gr.includes(x)); p = k>=0 ? 3 : (a.g||[]).includes('*') ? 1 : 0; }
+    else if(area==='FUNCTIONS') p = (a.u||[]).includes(unit) ? 3 : suArea ? 1 : 0;
+    else if(suArea) p = a.areaU || a.id==='speakers' ? 3 : 2;
+    return p ? { a, i, p: p - (usate.has(a.id) ? 2.5 : 0) } : null;
+  }).filter(x=>x && x.p>0).sort((x,y)=>(y.p-x.p)||(x.i-y.i)).slice(0,quante).map(x=>x.a);
 }
 // La missione principale: la storia, le lettere trovate e l'indizio da prendere
 function _qtMissioneHtml(s){
@@ -3643,38 +3758,83 @@ function _qtIndizioHtml(s){
     🔎 <b class="qt-beat-t">Hai un indizio da prendere!</b> Una lettera dell'Architetto ti aspetta ${esc(ind.dove)}.${s.indizi.length>1?` E non è l'unica: ne hai <b>${s.indizi.length}</b> da prendere.`:''} Leggila e rispondi alla domanda per raccogliere la parola.
   </div>`;
 }
+// Una attività: icona, nome, che cosa si fa (perche = motivo del consiglio)
+function _qtAttHtml(a, perche){
+  return `<div style="display:flex;gap:9px;align-items:flex-start;padding:6px 0;border-top:0.5px solid #cfe5da;${a.lock?'opacity:.6;':''}">
+    <span style="font-size:19px;line-height:1.3;flex-shrink:0;">${a.lock?'🔒':a.ic}</span>
+    <div style="font-size:14px;line-height:1.45;min-width:0;"><b>${esc(a.t)}</b>${perche?`<div style="color:#c2572e;font-weight:700;">${esc(perche)}</div>`:''}<div style="color:var(--muted);">${esc(a.d)}</div></div>
+  </div>`;
+}
+const _QT_CARD = 'background:#fff;border-radius:10px;padding:9px 11px;margin-bottom:8px;font-size:14px;line-height:1.5;';
 function _qtPianiHtml(){
   const s = _qtStato(); if(!s) return '';
-  const u0 = s.rows.find(r=>r.id==='u0');
+  const u0 = s.rows.find(r=>r.id==='u0'), cat = _qtCatalogo(s), B = _qtBisogni(s), usate = new Set();
+  const passo = t => `<div style="font-size:12px;font-weight:800;color:#1d2a32;letter-spacing:.4px;margin:12px 0 5px;">${t}</div>`;
   let h = '';
-  // 1. La lezione con Miss Grace sugli errori dell'ultima verifica
-  const prima = s.anno<2 && !u0.done;
-  h += `<div style="background:#fff;border-radius:10px;padding:9px 11px;margin-bottom:8px;font-size:14px;line-height:1.5;">
-    🍎 <b>Vai alla Town School e fai la lezione con Miss Grace</b>: ripassa con lei gli errori che hai fatto nell'ultima verifica.
-    ${prima?'<div style="color:var(--muted);margin-top:3px;">La lezione si apre quando finisci la quest della Town School.</div>':''}
-    ${_qtPianoAperto()?`<div style="background:#FFF8E6;border-radius:8px;padding:6px 9px;margin-top:6px;color:#7A5A12;font-weight:600;">⭐ Alla Town School Miss Grace ti consegna anche il tuo <b>piano personalizzato</b>: se lo svolgi con almeno il 60% ricevi da <b>50 ⭐</b> (con il 60%) fino a <b>200 ⭐</b> (con il 100%). Le stelle arrivano una volta sola; su LiveLearn puoi rifarlo quante volte vuoi.</div>`:''}
-  </div>`;
-  // 2. La quest da svolgere (prima quella della unit della classe)
+  // 1. Gli obiettivi da rinforzare, area per area, con le attività adatte
+  if(B.aree.length){
+    h += passo('🎯 DA RINFORZARE')
+      + `<div style="font-size:13px;color:var(--muted);line-height:1.45;margin-bottom:6px;">${B.daObiettivi
+        ? `Dai tuoi obiettivi di <b>${esc(B.unita)}</b>${B.corrente?' (la unit in corso)':''}: 🔴 da rinforzare, 🟡 da consolidare.`
+        : 'Da come è andata la tua ultima verifica: 🔴 da rinforzare, 🟡 da consolidare.'}</div>`;
+    B.aree.forEach(x=>{
+      const L = _qtScegli(cat, x.a, B.unit, x.rosso?3:2, usate);
+      L.forEach(a=>usate.add(a.id));
+      const gr = QT_GRAMM[B.unit] || [];
+      h += `<div style="${_QT_CARD}"><div style="font-weight:800;color:#1d2a32;">${QT_AREE[x.a]}</div>
+        ${x.voci.map(v=>`<div style="margin:2px 0;">${v.rosso?'🔴':'🟡'} ${esc(v.testo)}</div>`).join('')}
+        <div style="margin-top:5px;">${L.map(a=>{
+          const k = x.a==='GRAMMAR' ? gr.find(g=>(a.g||[]).includes(g)) : null;
+          return _qtAttHtml(a, k ? 'Ripassi '+QT_GRAMM_NOME[a.gn||k] : '');
+        }).join('')}</div></div>`;
+    });
+  }
+  // … e quelli raggiunti: due attività per usare quello che sa già fare
+  if(B.ok.length){
+    const L = [];
+    B.ok.forEach(a=>{ if(L.length<2) _qtScegli(cat.filter(c=>!usate.has(c.id)), a, B.unit, 1, usate).forEach(c=>{ usate.add(c.id); L.push(c); }); });
+    if(L.length) h += passo(B.aree.length ? '✅ QUELLO CHE SAI GIÀ FARE' : '✅ OTTIMO LAVORO!')
+      + `<div style="${_QT_CARD}">${B.aree.length ? 'Usa in città quello che hai già raggiunto:' : B.unita ? `Hai raggiunto gli obiettivi verificati di <b>${esc(B.unita)}</b>. Continua ad allenarti con:` : 'Nell\'ultima verifica sei andato bene in tutto. Continua ad allenarti con:'}
+        <div style="margin-top:5px;">${L.map(a=>_qtAttHtml(a)).join('')}</div></div>`;
+  }
+  // 2. Le quest: le parti che mancano di quella della unit, poi le altre
+  h += passo('🗺️ LE TUE QUEST');
   const prox = _qtProssima(s);
   if(prox){
-    h += `<div style="background:#fff;border-radius:10px;padding:9px 11px;margin-bottom:8px;font-size:14px;line-height:1.5;">
-      🗺️ <b>Quest da svolgere:</b> ${_qtNome(prox)}${prox===s.unit?' <span style="color:#c2572e;font-weight:700;">(la tua unit)</span>':''}${prox.step?` — ti mancano ${esc(_qtMancano(prox))}${_qtBarra(prox)}`:' — non l\'hai ancora cominciata.'}
-      ${s.daFare.length>1?`<div style="color:var(--muted);margin-top:3px;">Poi ti restano ancora ${s.daFare.length-1} quest: le trovi in Agenda.</div>`:''}
+    const altre = s.daFare.filter(r=>r!==prox), inCorso = altre.filter(r=>r.step>0), mai = altre.filter(r=>!r.step), max = 6;
+    h += `<div style="${_QT_CARD}">
+      <b>Comincia da qui:</b> ${_qtNome(prox)}${prox===s.unit?' <span style="color:#c2572e;font-weight:700;">(la tua unit)</span>':''}${prox.step?` — ti mancano ${esc(_qtMancano(prox))}${_qtBarra(prox)}`:' — non l\'hai ancora cominciata.'}
+      ${inCorso.length?`<div style="margin-top:6px;"><b>Da finire:</b> ${inCorso.map(r=>`${_qtNome(r)} (${r.step} parti su 6)`).join(', ')}.</div>`:''}
+      ${mai.length?`<div style="margin-top:6px;"><b>Non ancora svolte:</b> ${mai.slice(0,max).map(_qtNome).join(', ')}${mai.length>max?` e altre ${mai.length-max}`:''}.</div>`:''}
     </div>`;
   } else {
-    h += `<div style="background:#fff;border-radius:10px;padding:9px 11px;margin-bottom:8px;font-size:14px;line-height:1.5;color:#1D7A55;">🎉 <b>Hai completato tutte le quest aperte.</b></div>`;
+    h += `<div style="${_QT_CARD}color:#1D7A55;">🎉 <b>Hai completato tutte le quest aperte.</b></div>`;
   }
-  // 3. La missione principale (e l'indizio da prendere): sempre, anche a chi
+  // 3. Sempre: parlare e rifare gli errori delle verifiche scritte
+  const spk = cat.find(a=>a.id==='speakers');
+  h += passo('🔁 DA FARE SEMPRE');
+  if(!usate.has('speakers')){ usate.add('speakers'); h += `<div style="${_QT_CARD}padding-top:3px;padding-bottom:3px;">${_qtAttHtml(spk).replace('border-top:0.5px solid #cfe5da;','')}</div>`; }
+  // Le domande sbagliate nei test tornano al computer di casa (homePcErr), da
+  // Miss Grace e, a bordo, in auto, bus R1, treno e metro (tlAutoErrQ).
+  const prima = s.anno<2 && !u0.done;
+  h += `<div style="${_QT_CARD}">
+    📝 <b>Ripassa e rifai gli errori delle verifiche scritte</b>. Li ritrovi:
+    <ul style="margin:3px 0 0;padding-left:20px;">
+      <li style="margin:3px 0;">💻 <b>a casa tua, al computer</b>: scegli «Fix my test mistakes» (2 ⭐ a risposta giusta, fino a 20 al giorno);</li>
+      <li style="margin:3px 0;">🚌 <b>in viaggio</b>: sul <b>bus R1</b>, in <b>treno</b>, in <b>metro</b> e in <b>auto</b> lo schermo di bordo ti rifà le domande che hai sbagliato (le auto si aprono da 1000 ⭐);</li>
+      <li style="margin:3px 0;">🍎 <b>alla Town School</b>, a lezione con Miss Grace.${prima?' <span style="color:var(--muted);">La lezione si apre quando finisci la quest della Town School.</span>':''}</li>
+    </ul>
+    ${_qtPianoAperto()?`<div style="background:#FFF8E6;border-radius:8px;padding:6px 9px;margin-top:6px;color:#7A5A12;font-weight:600;">⭐ Al computer di casa e alla Town School trovi anche il tuo <b>piano personalizzato</b>: se lo svolgi con almeno il 60% ricevi da <b>50 ⭐</b> (con il 60%) fino a <b>200 ⭐</b> (con il 100%). Le stelle arrivano una volta sola; su LiveLearn puoi rifarlo quante volte vuoi.</div>`:''}
+  </div>`;
+  // 4. La missione principale (e l'indizio da prendere): sempre, anche a chi
   //    non ha mai giocato — è proprio chi deve scoprire di che cosa si tratta
   h += _qtMissioneHtml(s);
-  // 4. Attività libere
-  const L = _qtLibere(s);
-  h += `<div style="font-size:12px;font-weight:800;color:#1d2a32;letter-spacing:.4px;margin:12px 0 4px;">FUORI DALLE QUEST PUOI ANCHE…</div>`
-    + L.map(a=>`<div style="display:flex;gap:9px;align-items:flex-start;padding:6px 0;border-top:0.5px solid #cfe5da;${a.lock?'opacity:.6;':''}">
-        <span style="font-size:19px;line-height:1.3;flex-shrink:0;">${a.lock?'🔒':a.ic}</span>
-        <div style="font-size:14px;line-height:1.45;"><b>${esc(a.t)}</b>${a.cons?`<div style="color:#c2572e;font-weight:700;">⭐ ${esc(a.cons)}</div>`:''}<div style="color:var(--muted);">${esc(a.d)}</div></div>
-      </div>`).join('');
-  return `<div style="${_QT_BOX}margin-top:0;margin-bottom:14px;">${_qtTesta('Allenati giocando: lezione, quest e attività libere')}${h}${_qtBtn('Vai in QuestTown')}${_qtAiutoHtml()}</div>`;
+  // 5. Tutto il resto, chiuso (prima quello che può già fare)
+  const resto = cat.filter(a=>!usate.has(a.id)).sort((a,b)=>(a.lock?1:0)-(b.lock?1:0));
+  h += `<details ${S._qtAltro?'open':''} ontoggle="S._qtAltro=this.open" style="background:#fff;border-radius:10px;padding:8px 11px;">
+    <summary style="cursor:pointer;font-size:14px;font-weight:700;color:#1d2a32;">🏙️ Altre attività in città (${resto.length})</summary>
+    <div style="margin-top:6px;">${resto.map(a=>_qtAttHtml(a)).join('')}</div></details>`;
+  return `<div style="${_QT_BOX}margin-top:0;margin-bottom:14px;">${_qtTesta('Il tuo piano di lavoro in città')}${h}${_qtBtn('Vai in QuestTown')}${_qtAiutoHtml()}</div>`;
 }
 // «Ho provato ma non funziona…»: con che cosa gira QuestTown e che cosa fare
 // se non parte. Il gioco è 3D (Babylon.js, WebGL) e pesa: i requisiti sono
